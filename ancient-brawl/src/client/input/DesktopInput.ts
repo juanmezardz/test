@@ -26,6 +26,8 @@ export class DesktopInput {
   canAim: (slot: Slot) => boolean = () => true;
   /** Devuelve true si el click cae sobre el HUD (no debe disparar en el mundo). */
   blockPointer: (x: number, y: number) => boolean = () => false;
+  /** Se movió un mouse de verdad (no un dedo). */
+  onMouse: () => void = () => {};
 
   constructor(private scene: Phaser.Scene) {
     const kb = scene.input.keyboard!;
@@ -36,7 +38,9 @@ export class DesktopInput {
     scene.input.on('pointerup', this.onPointerUp, this);
     scene.input.on('pointermove', this.onPointerMove, this);
     scene.input.on('gameout', () => (this.pointerActive = false));
-    scene.input.on('gameover', () => (this.pointerActive = true));
+    scene.input.on('gameover', () => {
+      if (!scene.input.activePointer.wasTouch) this.pointerActive = true;
+    });
     this.keys.SPACE.on('down', () => this.beginAim('super'));
     this.keys.SPACE.on('up', () => this.releaseAim('super'));
     this.keys.E.on('down', () => this.beginAim('gadget'));
@@ -44,12 +48,15 @@ export class DesktopInput {
   }
 
   private onPointerMove(p: Phaser.Input.Pointer): void {
-    if (!p.wasTouch) this.pointerActive = true;
+    if (p.wasTouch) return;
+    this.pointerActive = true;
+    this.onMouse();
   }
 
   private onPointerDown(p: Phaser.Input.Pointer): void {
     if (p.wasTouch) return; // el táctil lo maneja TouchInput
     this.pointerActive = true;
+    this.onMouse();
     if (this.blockPointer(p.x, p.y)) return;
     if (p.rightButtonDown()) this.beginAim('super');
     else if (p.leftButtonDown()) this.queueCast('basic');

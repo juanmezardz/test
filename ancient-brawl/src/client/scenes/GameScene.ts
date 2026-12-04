@@ -3,13 +3,17 @@ import type { BotBrain } from '../../sim/ai';
 import { createBots, updateBots } from '../../sim/ai';
 import { SIM_DT } from '../../sim/constants';
 import { getHeroDef, playableHeroes } from '../../sim/heroDefs';
-import type { PlayerInput } from '../../sim/input';
+import type { CastCommand, PlayerInput } from '../../sim/input';
+import { canAct } from '../../sim/status';
 import { gemGrabMatch } from '../../sim/match';
 import type { HeroState, MatchConfig, ModeKind, PlayerSlotConfig, TeamId, World } from '../../sim/types';
 import { createWorld, stepWorld } from '../../sim/world';
 import { CRYSTAL_MINE } from '../../data/maps/crystalMine';
+import { EventSounds } from '../audio/EventSounds';
+import { sfx } from '../audio/Sfx';
 import { MIN_VISIBLE_TILES, TILE } from '../config';
 import { DesktopInput } from '../input/DesktopInput';
+import { TouchInput } from '../input/TouchInput';
 import { drawAbilityIndicator } from '../render/Indicators';
 import { WorldRenderer } from '../render/WorldRenderer';
 
@@ -50,10 +54,17 @@ export class GameScene extends Phaser.Scene {
   world!: World;
   view!: WorldRenderer;
   desktop!: DesktopInput;
+  touch!: TouchInput;
+  private sounds!: EventSounds;
   localId = -1;
   settings!: GameSceneData;
   private acc = 0;
   private inputs = new Map<number, PlayerInput>();
+  /**
+   * Lanzamiento pedido justo antes de poder usarse (ej. durante la pausa
+   * entre ataques): se guarda un instante para que el toque no se pierda.
+   */
+  private pendingCast: { cmd: CastCommand; until: number } | null = null;
   private indicatorGfx!: Phaser.GameObjects.Graphics;
   private camX = 0;
   private camY = 0;
@@ -76,6 +87,7 @@ export class GameScene extends Phaser.Scene {
     };
     this.acc = 0;
     this.inputs = new Map();
+    this.pendingCast = null;
     this.paused = false;
     this.endedAt = -1;
   }
@@ -87,11 +99,23 @@ export class GameScene extends Phaser.Scene {
     this.bots = createBots(this.world);
     this.view = new WorldRenderer(this, this.world, this.localId);
     this.indicatorGfx = this.add.graphics().setDepth(5);
-    this.desktop = new DesktopInput(this);
-    this.desktop.canAim = (slot) => {
+    this.sounds = new EventSounds(this.world, this.localId);
+    const canAim = (slot: 'basic' | 'super' | 'gadget') => {
       const h = this.localHero;
       if (!h.alive || this.paused || this.endedAt >= 0) return false;
       return slot === 'super' ? h.superCharge >= 1 : slot === 'gadget' ? h.gadgetCd <= 0 : true;
+    };
+    this.desktop = new DesktopInput(this);
+    this.desktop.canAim = canAim;
+    this.touch = new TouchInput(this);
+    this.touch.canAim = canAim;
+    this.touch.onNotReady = () => sfx.play('empty', 0.6);
+    this.touch.onActivate = () => {
+      this.desktop.pointerActive = false;
+    };
+    // Si se mueve un mouse de verdad, se vuelve a los controles de PC.
+    this.desktop.onMouse = () => {
+      if (this.touch.enabled && !this.touch.busy) this.touch.deactivate();
     };
 
     this.cameras.main.setBackgroundColor(0x0b1220);
@@ -114,16 +138,17 @@ export class GameScene extends Phaser.Scene {
       this.setPaused(!this.paused);
       return;
     }
+    if (e.key === 'm' || e.key === 'M') {
+      sfx.toggleMuted();
+      return;
+    }
     if (this.settings.mode !== 'training' || this.paused) return;
     const n = Number.parseInt(e.key, 10);
     const heroes = playableHeroes();
     if (n >= 1 && n <= heroes.length) {
       this.scene.restart({ ...this.settings, heroId: heroes[n - 1].id, seed: undefined });
     } else if (e.key === 'r' || e.key === 'R') {
-      // Práctica: recarga el súper y el gadget al instante.
-      const h = this.localHero;
-      h.superCharge = 1;
-      h.gadgetCd = 0;
+      this.refillAbilities();
     }
   }
 
@@ -133,6 +158,15 @@ export class GameScene extends Phaser.Scene {
     this.paused = p;
     this.acc = 0;
     this.desktop.reset();
+    this.touch.cancelAll();
+  }
+
+  /** Práctica: recarga el súper y el gadget al instante. */
+  refillAbilities(): void {
+    if (this.settings.mode !== 'training') return;
+    const h = this.localHero;
+    h.superCharge = 1;
+    h.gadgetCd = 0;
   }
 
   quitToMenu(): void {
@@ -185,15 +219,17 @@ export class GameScene extends Phaser.Scene {
     while (this.acc >= SIM_DT && steps < 8) {
       const hero = this.localHero;
       updateBots(this.world, this.bots, this.inputs);
-      this.inputs.set(this.localId, this.desktop.buildInput(hero));
+      this.inputs.set(this.localId, this.localInput(hero));
       stepWorld(this.world, this.inputs);
       this.view.handleEvents(this.world.events, now);
+      this.sounds.handle(this.world.events);
       this.events.emit('simEvents', this.world.events, now);
       this.acc -= SIM_DT;
       steps++;
       if (this.world.mode.ended && this.endedAt < 0) {
         this.endedAt = now;
         this.desktop.cancelAim();
+        this.touch.cancelAll();
       }
     }
     if (steps >= 8) this.acc = 0;
@@ -208,18 +244,57 @@ export class GameScene extends Phaser.Scene {
     this.updateCamera(alpha, dtReal);
   }
 
+  /** Combina teclado/mouse y táctil en una sola entrada para la simulación. */
+  private localInput(hero: HeroState): PlayerInput {
+    const d = this.desktop.buildInput(hero);
+    const t = this.touch.buildInput(hero);
+    const touchMove = t.moveX !== 0 || t.moveY !== 0;
+    return {
+      moveX: touchMove ? t.moveX : d.moveX,
+      moveY: touchMove ? t.moveY : d.moveY,
+      aimX: t.hasAim ? t.aimX : d.aimX,
+      aimY: t.hasAim ? t.aimY : d.aimY,
+      hasAim: t.hasAim || (d.hasAim && !this.touch.enabled),
+      cast: this.bufferCast(hero, t.cast ?? d.cast),
+    };
+  }
+
+  /** Búfer de entrada: guarda el pedido hasta 0.3 s si todavía no se puede lanzar. */
+  private bufferCast(hero: HeroState, cmd: CastCommand | null): CastCommand | null {
+    const now = this.world.time;
+    if (cmd) this.pendingCast = { cmd, until: now + 0.3 };
+    const p = this.pendingCast;
+    if (!p) return null;
+    if (now > p.until || !hero.alive) {
+      this.pendingCast = null;
+      return null;
+    }
+    const slot = p.cmd.slot;
+    const ready =
+      canAct(hero, now) &&
+      (slot === 'basic' ? hero.ammo >= 1 && hero.attackLock <= 0 : slot === 'super' ? hero.superCharge >= 1 : hero.gadgetCd <= 0);
+    if (!ready) return null;
+    this.pendingCast = null;
+    return p.cmd;
+  }
+
   private drawIndicators(alpha: number): void {
     const g = this.indicatorGfx;
     g.clear();
     const h = this.localHero;
     if (!h.alive) {
       this.desktop.cancelAim();
+      if (this.touch.aiming) this.touch.cancelAll();
       return;
     }
     const pos = this.view.heroPos(h, alpha);
     const def = getHeroDef(h.defId);
     const d = this.desktop;
-    if (d.aiming) {
+    const t = this.touch;
+    if (t.aiming) {
+      const color = t.aiming === 'super' ? 0xffd23f : t.aiming === 'gadget' ? 0x7ee0ff : 0xffffff;
+      drawAbilityIndicator(g, def[t.aiming], pos.x, pos.y, t.aimX, t.aimY, h.facing, color, 0.95);
+    } else if (d.aiming) {
       const ability = def[d.aiming];
       drawAbilityIndicator(g, ability, pos.x, pos.y, d.aimX, d.aimY, h.facing, d.aiming === 'super' ? 0xffd23f : 0x7ee0ff, 0.95);
     } else if (d.pointerActive) {
@@ -279,6 +354,7 @@ export class GameScene extends Phaser.Scene {
     this.scale.off('resize', this.updateZoom, this);
     this.input.keyboard?.off('keydown', this.onKey, this);
     this.desktop.destroy();
+    this.touch.destroy();
     this.view.destroy();
     this.scene.stop('HudScene');
   }

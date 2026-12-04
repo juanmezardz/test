@@ -2,7 +2,10 @@ import Phaser from 'phaser';
 import { GEMS_TO_WIN } from '../../sim/constants';
 import { getHeroDef } from '../../sim/heroDefs';
 import type { HeroState, SimEvent } from '../../sim/types';
+import { sfx } from '../audio/Sfx';
 import { DPR, hex, TEAM_COLORS, UI_FONT } from '../config';
+import type { Stick } from '../input/TouchInput';
+import { button } from '../ui';
 import type { GameScene } from './GameScene';
 
 interface Button {
@@ -53,7 +56,15 @@ export class HudScene extends Phaser.Scene {
   private centerSub!: Phaser.GameObjects.Text;
   private respawn!: Phaser.GameObjects.Text;
   private pauseIcon!: Phaser.GameObjects.Text;
-  private pauseButtons: { bg: Phaser.GameObjects.Rectangle; label: Phaser.GameObjects.Text }[] = [];
+  private pauseMenu?: Phaser.GameObjects.Container;
+  /** Botón "Recargar" de la práctica (útil en celular, donde no hay tecla R). */
+  private refillBtn?: Phaser.GameObjects.Container;
+  /** El HUD está acomodado para controles táctiles. */
+  private touchMode = false;
+  private prevSuperReady = false;
+  private lastCountdownSecs = -1;
+  /** Momento (s) del último golpe recibido por el héroe local. */
+  private hurtAt = -99;
   /** Textos con su tamaño base (px CSS) para reescalarlos en layout(). */
   private sized: [Phaser.GameObjects.Text, number][] = [];
   private superBtn: Button = { x: 0, y: 0, r: 0 };
@@ -79,8 +90,12 @@ export class HudScene extends Phaser.Scene {
     this.sized = [];
     this.roster = [];
     this.feed = [];
-    this.pauseButtons = [];
+    this.pauseMenu = undefined;
+    this.refillBtn = undefined;
     this.lastTimer = '';
+    this.lastCountdownSecs = -1;
+    this.hurtAt = -99;
+    this.prevSuperReady = this.gs.localHero.superCharge >= 1;
     this.startTime = this.game.loop.time / 1000;
 
     this.helpBg = this.add.graphics();
@@ -130,15 +145,6 @@ export class HudScene extends Phaser.Scene {
     this.center = txt(64).setOrigin(0.5, 0.5);
     this.centerSub = txt(20, '#e8ecff').setOrigin(0.5, 0.5);
     this.pauseIcon = txt(18).setOrigin(0.5, 0.5).setText('II');
-    for (const label of ['Continuar', 'Salir al menú']) {
-      const bg = this.add.rectangle(0, 0, 10, 10, 0x2a3354, 1);
-      const t = txt(22).setOrigin(0.5, 0.5).setText(label);
-      bg.setInteractive({ useHandCursor: true });
-      bg.on('pointerover', () => bg.setFillStyle(0x3b4a7a, 1));
-      bg.on('pointerout', () => bg.setFillStyle(0x2a3354, 1));
-      bg.on('pointerdown', () => (label === 'Continuar' ? this.gs.setPaused(false) : this.gs.quitToMenu()));
-      this.pauseButtons.push({ bg, label: t });
-    }
 
     const def = getHeroDef(this.gs.localHero.defId);
     this.heroLabel.setText(`${def.name} · ${def.role}`);
@@ -147,23 +153,15 @@ export class HudScene extends Phaser.Scene {
     this.superKey.setText('Espacio / Click der.');
     this.gadgetKey.setText('E');
     if (this.gs.settings.mode === 'training') {
-      const heroes = (this.registry.get('heroList') as string[]) ?? [];
-      const list = heroes.map((id, i) => `${i + 1} ${getHeroDef(id).name}`).join('   ');
-      this.help.setText([
-        'PRÁCTICA — WASD mover · Mouse apuntar · Click básico',
-        'Espacio/Click der. súper · E gadget (mantén para apuntar, suelta para lanzar)',
-        `R recargar súper y gadget · H ocultar ayuda · Esc pausa · Héroe: ${list}`,
-      ]);
       this.input.keyboard?.on('keydown-H', () => {
         this.help.setVisible(!this.help.visible);
         this.helpBg.setVisible(this.help.visible);
       });
-    } else {
-      this.help.setText('WASD mover · Click básico · Espacio súper · E gadget · Esc pausa');
     }
 
     // Los clicks sobre el HUD no deben disparar en el mundo.
     this.gs.desktop.blockPointer = (x, y) => this.isOverUi(x, y);
+    this.gs.touch.blockPointer = (x, y) => this.blocksTouch(x, y);
     this.input.on('pointerdown', (p: Phaser.Input.Pointer) => {
       const b = this.pauseBtn;
       if ((p.x - b.x) ** 2 + (p.y - b.y) ** 2 <= (b.r + 8 * this.u) ** 2) this.gs.setPaused(!this.gs.paused);
@@ -178,6 +176,68 @@ export class HudScene extends Phaser.Scene {
     });
   }
 
+  /** Toques que no van a los joysticks: botón de pausa, o partida detenida. */
+  private blocksTouch(x: number, y: number): boolean {
+    if (this.gs.paused || this.gs.endedAt >= 0) return true;
+    const b = this.pauseBtn;
+    return (x - b.x) ** 2 + (y - b.y) ** 2 <= (b.r + 10 * this.u) ** 2;
+  }
+
+  /** Textos de ayuda según el modo y el tipo de control. */
+  private updateHelpText(): void {
+    if (this.gs.settings.mode === 'training') {
+      if (this.touchMode) {
+        this.help.setText([
+          'PRÁCTICA — Joystick izquierdo: moverte',
+          'Joystick derecho: toca para auto-apuntar o arrastra, apunta y suelta',
+          'Súper y gadget funcionan igual · Recargar: súper y gadget al instante',
+        ]);
+      } else {
+        const heroes = (this.registry.get('heroList') as string[]) ?? [];
+        const list = heroes.map((id, i) => `${i + 1} ${getHeroDef(id).name}`).join('   ');
+        this.help.setText([
+          'PRÁCTICA — WASD mover · Mouse apuntar · Click básico',
+          'Espacio/Click der. súper · E gadget (mantén para apuntar, suelta para lanzar)',
+          `R recargar súper y gadget · H ocultar ayuda · M sonido · Esc pausa · Héroe: ${list}`,
+        ]);
+      }
+    } else {
+      this.help.setText(this.touchMode ? '' : 'WASD mover · Click básico · Espacio súper · E gadget · M sonido · Esc pausa');
+    }
+  }
+
+  /** Menú de pausa (se rehace al cambiar el tamaño o el sonido). */
+  private buildPauseMenu(): void {
+    const visible = this.pauseMenu?.visible ?? false;
+    this.pauseMenu?.destroy();
+    const w = this.scale.width;
+    const h = this.scale.height;
+    const u = this.u;
+    const c = this.add.container(0, 0).setVisible(visible);
+    const bw = 300 * u;
+    const bh = 58 * u;
+    const y0 = h * 0.5;
+    const gap = 72 * u;
+    button(this, c, w / 2, y0, bw, bh, 'Continuar', 0x22a447, u, () => this.gs.setPaused(false), 22);
+    button(this, c, w / 2, y0 + gap, bw, bh, sfx.muted ? 'Sonido: NO' : 'Sonido: SÍ', 0x3b5bdb, u, () => {
+      sfx.toggleMuted();
+      this.buildPauseMenu();
+    }, 22);
+    button(this, c, w / 2, y0 + gap * 2, bw, bh, 'Salir al menú', 0x8a2f3a, u, () => this.gs.quitToMenu(), 22);
+    this.pauseMenu = c;
+  }
+
+  /** Botón de recarga de la práctica (arriba a la derecha, junto a la pausa). */
+  private buildRefillButton(): void {
+    this.refillBtn?.destroy();
+    this.refillBtn = undefined;
+    if (this.gs.settings.mode !== 'training') return;
+    const u = this.u;
+    const c = this.add.container(0, 0);
+    button(this, c, this.pauseBtn.x - this.pauseBtn.r - 78 * u, this.pauseBtn.y, 130 * u, 40 * u, this.touchMode ? 'Recargar' : 'Recargar (R)', 0x7c5cff, u, () => this.gs.refillAbilities(), 16);
+    this.refillBtn = c;
+  }
+
   /** ¿La posición (px de pantalla) está sobre un control del HUD? */
   isOverUi(x: number, y: number): boolean {
     if (this.gs.paused || this.gs.endedAt >= 0) return true;
@@ -187,6 +247,7 @@ export class HudScene extends Phaser.Scene {
 
   private onSimEvents(events: readonly SimEvent[]): void {
     for (const e of events) {
+      if (e.t === 'damage' && e.id === this.gs.localId && !e.dot && e.amount > 0) this.hurtAt = this.game.loop.time / 1000;
       if (e.t !== 'death') continue;
       const victim = this.gs.world.heroes.find((h) => h.id === e.id);
       if (!victim || victim.isDummy) continue;
@@ -221,16 +282,27 @@ export class HudScene extends Phaser.Scene {
     this.help.setLineSpacing(4 * u);
     if (this.gemMode) this.help.setPosition(16 * u, h - 30 * u).setFontSize(13 * u);
     else this.help.setPosition(16 * u, 48 * u);
+
+    const touch = this.gs.touch;
+    touch.layout(w, h, u);
+    this.touchMode = touch.enabled;
+    if (this.touchMode) {
+      const st = touch.sticks;
+      this.superBtn = { x: st.super.homeX, y: st.super.homeY, r: st.super.radius };
+      this.gadgetBtn = { x: st.gadget.homeX, y: st.gadget.homeY, r: st.gadget.radius };
+    } else {
+      this.superBtn = { x: w - 120 * u, y: h - 110 * u, r: 52 * u };
+      this.gadgetBtn = { x: w - 250 * u, y: h - 80 * u, r: 36 * u };
+    }
+    for (const t of [this.superLabel, this.superKey, this.gadgetLabel, this.gadgetKey]) t.setVisible(!this.touchMode);
+    this.pauseBtn = { x: w - 34 * u, y: 32 * u, r: 20 * u };
+    this.updateHelpText();
     this.helpBg.clear();
     if (this.help.text && !this.gemMode) {
       const pad = 8 * u;
       this.helpBg.fillStyle(0x0b0e1a, 0.55);
       this.helpBg.fillRoundedRect(this.help.x - pad, this.help.y - pad, this.help.width + pad * 2, this.help.height + pad * 2, 8 * u);
     }
-
-    this.superBtn = { x: w - 120 * u, y: h - 110 * u, r: 52 * u };
-    this.gadgetBtn = { x: w - 250 * u, y: h - 80 * u, r: 36 * u };
-    this.pauseBtn = { x: w - 34 * u, y: 32 * u, r: 20 * u };
     this.superLabel.setPosition(this.superBtn.x, this.superBtn.y + this.superBtn.r + 6 * u);
     this.superKey.setPosition(this.superBtn.x, this.superBtn.y + this.superBtn.r + 24 * u);
     this.gadgetLabel.setPosition(this.gadgetBtn.x, this.gadgetBtn.y + this.gadgetBtn.r + 6 * u);
@@ -270,23 +342,29 @@ export class HudScene extends Phaser.Scene {
     this.respawn.setPosition(w / 2, h * 0.42);
     this.center.setPosition(w / 2, h * 0.4);
     this.centerSub.setPosition(w / 2, h * 0.4 + 58 * u);
-    this.pauseButtons.forEach((b, i) => {
-      const by = h * 0.52 + i * 76 * u;
-      b.bg.setSize(280 * u, 58 * u).setPosition(w / 2, by);
-      b.bg.setStrokeStyle(3 * u, 0xffffff, 0.8);
-      b.bg.input?.hitArea.setTo(0, 0, 280 * u, 58 * u);
-      b.label.setPosition(w / 2, by);
-    });
+    this.buildPauseMenu();
+    this.buildRefillButton();
   }
 
   update(time: number): void {
     const hero = this.gs.localHero;
     if (!hero) return;
     const now = time / 1000;
+    if (this.gs.touch.enabled !== this.touchMode) this.layout();
     const g = this.gfx;
     g.clear();
+    // Aviso sonoro cuando el súper queda cargado.
+    const superReady = hero.superCharge >= 1;
+    if (superReady && !this.prevSuperReady && hero.alive) sfx.play('superReady', 0.7);
+    this.prevSuperReady = superReady;
+    if (this.touchMode) this.drawTouchControls(g, hero);
     this.drawSuper(g, hero, now);
     this.drawGadget(g, hero);
+    if (this.touchMode) {
+      const st = this.gs.touch.sticks;
+      this.drawKnob(g, st.super, 0xffd23f);
+      this.drawKnob(g, st.gadget, 0x7ee0ff);
+    }
     this.drawPauseButton(g);
     if (this.gemMode) {
       this.drawScoreboard(g, now);
@@ -367,6 +445,10 @@ export class HudScene extends Phaser.Scene {
     if (m.countdownTeam !== -1 && !m.ended) {
       const secs = Math.max(0, Math.ceil(m.countdownEndsAt - this.gs.world.time));
       const ours = m.countdownTeam === this.gs.localHero.team;
+      if (secs !== this.lastCountdownSecs) {
+        if (secs > 0 && secs <= 5 && this.lastCountdownSecs !== -1) sfx.play('tick', 0.7, 0, ours ? 1.25 : 0.85);
+        this.lastCountdownSecs = secs;
+      }
       const pulse = 0.5 + 0.5 * Math.sin(now * 8);
       const bw = 330 * u;
       const bh = 40 * u;
@@ -376,7 +458,10 @@ export class HudScene extends Phaser.Scene {
       g.fillStyle(TEAM_COLORS[m.countdownTeam], 0.75 + 0.25 * pulse);
       g.fillRoundedRect(cx - bw / 2, by, bw, bh, 10 * u);
       this.countdown.setVisible(true).setText(ours ? `¡Tu equipo gana en ${secs}!` : `¡El rival gana en ${secs}!`);
-    } else this.countdown.setVisible(false);
+    } else {
+      this.countdown.setVisible(false);
+      this.lastCountdownSecs = -1;
+    }
   }
 
   private gemIcon(g: Phaser.GameObjects.Graphics, x: number, y: number, s: number): void {
@@ -451,6 +536,15 @@ export class HudScene extends Phaser.Scene {
     const gs = this.gs;
     const m = gs.world.mode;
 
+    // Borde rojo: golpe recibido y vida baja.
+    const ratio = hero.hp / Math.max(1, hero.maxHp);
+    if (hero.alive && ratio < 0.35 && gs.endedAt < 0) {
+      const pulse = 0.5 + 0.5 * Math.sin(now * (ratio < 0.2 ? 9 : 5));
+      this.edgeGlow(o, w, h, 0xff1a1a, ((0.35 - ratio) / 0.35) * (0.45 + 0.35 * pulse));
+    }
+    const hurt = now - this.hurtAt;
+    if (hurt < 0.3 && hero.alive) this.edgeGlow(o, w, h, 0xff0000, 0.6 * (1 - hurt / 0.3));
+
     // Reaparición.
     if (!hero.alive && gs.endedAt < 0) {
       o.fillStyle(0x000000, 0.35);
@@ -493,11 +587,88 @@ export class HudScene extends Phaser.Scene {
       .setScale(scale)
       .setY(gs.paused ? h * 0.34 : h * 0.4);
     this.centerSub.setVisible(sub !== '').setText(sub).setAlpha(alpha);
-    for (const b of this.pauseButtons) {
-      b.bg.setVisible(gs.paused);
-      b.label.setVisible(gs.paused);
-      if (b.bg.input) b.bg.input.enabled = gs.paused;
+    this.pauseMenu?.setVisible(gs.paused);
+    this.refillBtn?.setVisible(!gs.paused);
+  }
+
+  /** Brillo en los bordes de la pantalla (capas que se desvanecen hacia adentro). */
+  private edgeGlow(g: Phaser.GameObjects.Graphics, w: number, h: number, color: number, alpha: number): void {
+    const layers = 7;
+    const t = 12 * this.u;
+    for (let i = 0; i < layers; i++) {
+      const a = alpha * 0.5 * (1 - i / layers);
+      if (a <= 0.005) continue;
+      const o = i * t;
+      g.fillStyle(color, a);
+      g.fillRect(o, o, w - 2 * o, t);
+      g.fillRect(o, h - o - t, w - 2 * o, t);
+      g.fillRect(o, o + t, t, h - 2 * o - 2 * t);
+      g.fillRect(w - o - t, o + t, t, h - 2 * o - 2 * t);
     }
+  }
+
+  /** Joystick de movimiento y de ataque básico (modo táctil). */
+  private drawTouchControls(g: Phaser.GameObjects.Graphics, hero: HeroState): void {
+    const u = this.u;
+    const t = this.gs.touch;
+    // Movimiento: tenue en reposo, marcado mientras se usa.
+    const m = t.move;
+    const moving = m.pointerId !== -1;
+    g.fillStyle(0x000000, moving ? 0.28 : 0.12);
+    g.fillCircle(m.baseX, m.baseY, m.radius);
+    g.lineStyle(3 * u, 0xffffff, moving ? 0.5 : 0.2);
+    g.strokeCircle(m.baseX, m.baseY, m.radius);
+    g.fillStyle(0xffffff, moving ? 0.6 : 0.2);
+    g.fillCircle(m.knobX, m.knobY, m.radius * 0.42);
+
+    // Ataque básico con la munición alrededor.
+    const b = t.sticks.basic;
+    const active = b.pointerId !== -1;
+    g.fillStyle(0x10131f, active ? 0.6 : 0.45);
+    g.fillCircle(b.homeX, b.homeY, b.radius);
+    const n = hero.maxAmmo;
+    const gapA = 0.12;
+    for (let i = 0; i < n; i++) {
+      const a0 = -Math.PI / 2 + (i * Math.PI * 2) / n + gapA / 2;
+      const a1 = a0 + (Math.PI * 2) / n - gapA;
+      const fill = Math.max(0, Math.min(1, hero.ammo - i));
+      g.lineStyle(7 * u, 0x000000, 0.45);
+      g.beginPath();
+      g.arc(b.homeX, b.homeY, b.radius + 7 * u, a0, a1, false);
+      g.strokePath();
+      if (fill > 0) {
+        g.lineStyle(7 * u, fill >= 1 ? 0xffa53d : 0x9a6a3a, 1);
+        g.beginPath();
+        g.arc(b.homeX, b.homeY, b.radius + 7 * u, a0, a0 + (a1 - a0) * fill, false);
+        g.strokePath();
+      }
+    }
+    g.lineStyle(3 * u, 0xffffff, active ? 0.7 : 0.4);
+    g.strokeCircle(b.homeX, b.homeY, b.radius);
+    if (active) {
+      this.drawKnob(g, b, 0xffffff);
+    } else {
+      // Mira.
+      const r = b.radius * 0.32;
+      g.lineStyle(3 * u, 0xffffff, 0.75);
+      g.strokeCircle(b.homeX, b.homeY, r);
+      g.lineBetween(b.homeX - r * 1.6, b.homeY, b.homeX - r * 0.6, b.homeY);
+      g.lineBetween(b.homeX + r * 0.6, b.homeY, b.homeX + r * 1.6, b.homeY);
+      g.lineBetween(b.homeX, b.homeY - r * 1.6, b.homeX, b.homeY - r * 0.6);
+      g.lineBetween(b.homeX, b.homeY + r * 0.6, b.homeX, b.homeY + r * 1.6);
+    }
+  }
+
+  /** Perilla de un joystick de habilidad mientras se arrastra. */
+  private drawKnob(g: Phaser.GameObjects.Graphics, s: Stick, color: number): void {
+    if (s.pointerId === -1) return;
+    const u = this.u;
+    g.lineStyle(3 * u, color, 0.5);
+    g.strokeCircle(s.baseX, s.baseY, s.radius);
+    g.fillStyle(color, 0.85);
+    g.fillCircle(s.knobX, s.knobY, s.radius * 0.42);
+    g.lineStyle(3 * u, 0xffffff, 0.9);
+    g.strokeCircle(s.knobX, s.knobY, s.radius * 0.42);
   }
 
   private drawSuper(g: Phaser.GameObjects.Graphics, h: HeroState, now: number): void {

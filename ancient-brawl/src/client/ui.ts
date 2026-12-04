@@ -1,6 +1,7 @@
 // Utilidades de interfaz compartidas por el menú y la pantalla de resultados.
 
 import Phaser from 'phaser';
+import { sfx } from './audio/Sfx';
 import { DPR, darken, lighten, UI_FONT } from './config';
 
 /** Escala de UI: 1 = pantalla de 720 px CSS en su lado corto. */
@@ -90,6 +91,7 @@ export function button(
   zone.on('pointerup', () => {
     draw(true, false);
     t.setY(0);
+    sfx.play('click', 0.6);
     onClick();
   });
   c.add([g, t, zone]);

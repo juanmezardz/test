@@ -2,9 +2,11 @@ import Phaser from 'phaser';
 import { getHeroDef } from '../../sim/heroDefs';
 import type { BeamState, HeroState, ProjectileState, SimEvent, WallState, World, ZoneState } from '../../sim/types';
 import { lighten, TILE } from '../config';
+import { isTouchDevice } from '../input/TouchInput';
 import { FxLayer } from './FxLayer';
 import { HeroView } from './HeroView';
 import { MapRenderer } from './MapRenderer';
+import { Particles } from './Particles';
 
 /**
  * Dibuja el estado de la simulación. Sólo LEE el mundo: nunca lo modifica.
@@ -12,6 +14,9 @@ import { MapRenderer } from './MapRenderer';
  */
 export class WorldRenderer {
   readonly fx: FxLayer;
+  readonly particles: Particles;
+  /** Última emisión de partículas ambientales (estelas, auras). */
+  private lastAmbient = 0;
   private mapRenderer: MapRenderer;
   private heroViews = new Map<number, HeroView>();
   private zoneGfx: Phaser.GameObjects.Graphics;
@@ -32,6 +37,9 @@ export class WorldRenderer {
     this.entityGfx = scene.add.graphics().setDepth(20);
     this.gemGfx = scene.add.graphics().setDepth(8);
     this.fx = new FxLayer(scene);
+    this.particles = new Particles(scene);
+    // Menos partículas en celulares.
+    this.particles.quality = isTouchDevice() ? 0.6 : 1;
     for (const h of world.heroes) this.ensureView(h);
   }
 
@@ -47,6 +55,7 @@ export class WorldRenderer {
   /** Interpreta los eventos de un tick (efectos visuales y números). */
   handleEvents(events: readonly SimEvent[], now: number): void {
     const fx = this.fx;
+    const pt = this.particles;
     for (const e of events) {
       switch (e.t) {
         case 'damage': {
@@ -57,7 +66,11 @@ export class WorldRenderer {
           const own = e.id === this.localId;
           const color = e.crit ? 0xffd23f : own ? 0xff6b6b : 0xffffff;
           fx.popup(now, e.x, e.y, e.crit ? `${e.amount}!` : String(e.amount), color, e.dot ? 16 : e.crit ? 30 : 22);
-          if (!e.dot) fx.puff(now, e.x, e.y, 0xffffff, 0.3);
+          if (!e.dot) {
+            fx.puff(now, e.x, e.y, 0xffffff, 0.3);
+            pt.emit('spark', e.x, e.y, e.crit ? 11 : 5, e.crit ? 0xffd23f : 0xffffff);
+            if (own && e.amount >= 700) this.shake(e.x, e.y, 140, 0.004);
+          }
           break;
         }
         case 'heal':
@@ -68,16 +81,26 @@ export class WorldRenderer {
           break;
         case 'projEnd':
           fx.puff(now, e.x, e.y, e.color, e.reason === 'wall' ? 0.3 : 0.4);
+          pt.emit('spark', e.x, e.y, e.reason === 'wall' ? 6 : 4, e.color);
+          if (e.fx === 'fireWave') pt.emit('ember', e.x, e.y, 6, 0xffa040, 0.3);
           break;
         case 'zone':
           fx.ring(now, e.x, e.y, e.radius * 0.4, e.radius, e.color, e.slot === 'super' ? 0.5 : 0.3, e.slot === 'super' ? 10 : 6);
+          this.zoneParticles(e.fx, e.x, e.y, e.radius, e.color);
           break;
-        case 'death':
+        case 'death': {
           fx.ring(now, e.x, e.y, 0.2, 1.4, 0xffffff, 0.5, 8);
           fx.disc(now, e.x, e.y, 0.9, 0x222222, 0.6);
+          const dead = this.world.heroes.find((h) => h.id === e.id);
+          pt.emit('burst', e.x, e.y, 24, dead ? getHeroDef(dead.defId).color : 0xffffff);
+          pt.emit('spark', e.x, e.y, 12, 0xffffff);
+          pt.emit('smoke', e.x, e.y, 10, 0x222222, 0.4);
+          if (e.id === this.localId) this.shake(e.x, e.y, 300, 0.01);
           break;
+        }
         case 'respawn':
           fx.ring(now, e.x, e.y, 1.2, 0.3, 0xffffff, 0.4, 5);
+          pt.emit('sparkle', e.x, e.y, 16, 0xffffff, 0.5);
           break;
         case 'text': {
           const h = this.world.heroes.find((x) => x.id === e.id);
@@ -95,15 +118,28 @@ export class WorldRenderer {
           };
           const l = label[e.status];
           if (l) fx.popup(now, h.x, h.y - 0.4, l[0], l[1], 17, 0.9);
+          if (e.status === 'stun') pt.emit('sparkle', h.x, h.y - 0.5, 6, 0xffe066, 0.3);
           break;
         }
-        case 'beam':
+        case 'beam': {
           fx.line(now, e.x1, e.y1, e.x2, e.y2, e.color, Math.max(8, e.width * TILE), e.fx === 'laguna' ? 0.45 : 0.3);
           fx.puff(now, e.x2, e.y2, e.color, e.fx === 'laguna' ? 1.0 : 0.5);
+          const len = Math.hypot(e.x2 - e.x1, e.y2 - e.y1);
+          pt.line('spark', e.x1, e.y1, e.x2, e.y2, len * 2.5, e.color);
+          if (e.fx === 'laguna') {
+            pt.emit('burst', e.x2, e.y2, 22, 0xffe066);
+            pt.line('ember', e.x1, e.y1, e.x2, e.y2, len * 4, 0xfff3b0);
+            this.shake(e.x2, e.y2, 200, 0.007);
+          } else if (e.fx === 'frostbite') {
+            pt.emit('flake', e.x2, e.y2, 12, 0xd7f3ff, 0.6);
+          }
           break;
+        }
         case 'blink':
           fx.line(now, e.x1, e.y1, e.x2, e.y2, 0xffe066, 10, 0.3);
           fx.ring(now, e.x2, e.y2, 0.2, 0.9, 0xffe066, 0.25, 4);
+          pt.emit('spark', e.x2, e.y2, 8, 0xffe066);
+          pt.line('ember', e.x1, e.y1, e.x2, e.y2, 8, 0xffe066);
           break;
         case 'wallUp': {
           const n = 6;
@@ -111,22 +147,32 @@ export class WorldRenderer {
             const t = i / n;
             fx.puff(now, e.ax + (e.bx - e.ax) * t, e.ay + (e.by - e.ay) * t, 0xc49a6c, 0.6);
           }
+          pt.line('chunk', e.ax, e.ay, e.bx, e.by, 18, 0x9c6b3c);
+          pt.line('smoke', e.ax, e.ay, e.bx, e.by, 10, 0x6b5a45);
+          this.shake((e.ax + e.bx) / 2, (e.ay + e.by) / 2, 180, 0.005);
           break;
         }
         case 'tile':
           fx.puff(now, e.tx + 0.5, e.ty + 0.5, 0xc98a4a, 0.8);
           fx.ring(now, e.tx + 0.5, e.ty + 0.5, 0.2, 0.9, 0xd9a05a, 0.3, 5);
+          pt.emit('chunk', e.tx + 0.5, e.ty + 0.5, 14, 0xc98a4a, 0.3);
+          pt.emit('chunk', e.tx + 0.5, e.ty + 0.5, 6, 0x6b4423, 0.3);
+          pt.emit('smoke', e.tx + 0.5, e.ty + 0.5, 5, 0x7a5a3a, 0.3);
+          this.shake(e.tx + 0.5, e.ty + 0.5, 90, 0.003);
           break;
         case 'gem': {
           if (e.kind === 'spawn') {
             fx.ring(now, e.x, e.y, 0.3, 1.3, 0xc084fc, 0.45, 5);
+            pt.emit('sparkle', e.x, e.y, 8, 0xe9d5ff, 0.2);
           } else if (e.kind === 'drop') {
             fx.ring(now, e.x, e.y, 0.2, 1.6, 0xc084fc, 0.5, 6);
+            pt.emit('sparkle', e.x, e.y, 14, 0xc084fc, 0.5);
           } else {
             const h = this.world.heroes.find((x) => x.id === e.id);
             if (h && h.visibleTo[this.localTeam]) {
               fx.puff(now, e.x, e.y, 0xd8b4fe, 0.5);
               fx.popup(now, e.x, e.y, '+1', 0xe9d5ff, 18, 0.7);
+              pt.emit('sparkle', e.x, e.y, 10, 0xd8b4fe, 0.2);
             }
           }
           break;
@@ -140,6 +186,90 @@ export class WorldRenderer {
         default:
           break;
       }
+    }
+  }
+
+  /** Partículas de una zona que explota, según su efecto visual. */
+  private zoneParticles(fxName: string, x: number, y: number, r: number, color: number): void {
+    const pt = this.particles;
+    switch (fxName) {
+      case 'frost':
+        pt.emit('flake', x, y, 10, 0xd7f3ff, r * 0.6);
+        pt.emit('burst', x, y, 6, 0x9fe6ff);
+        break;
+      case 'lsa':
+        pt.emit('burst', x, y, 26, 0xff7a29);
+        pt.emit('ember', x, y, 14, 0xffd27a, r);
+        pt.emit('smoke', x, y, 8, 0x3a2a20, r * 0.6);
+        this.shake(x, y, 160, 0.005);
+        break;
+      case 'echo':
+        pt.emit('chunk', x, y, 30, 0x9c6b3c, r * 0.8);
+        pt.emit('smoke', x, y, 16, 0x6b5a45, r * 0.7);
+        pt.emit('burst', x, y, 14, 0xe8c07a);
+        this.shake(x, y, 260, 0.009);
+        break;
+      case 'totem':
+        pt.emit('chunk', x, y, 8, 0x9c6b3c, r * 0.6);
+        pt.emit('smoke', x, y, 4, 0x6b5a45, r * 0.5);
+        break;
+      case 'shrapnel':
+        pt.emit('spark', x, y, 16, 0xffd27a, r * 0.8);
+        pt.emit('smoke', x, y, 6, 0x555555, r * 0.6);
+        break;
+      case 'aftershock':
+        pt.emit('chunk', x, y, 8, 0xe8c07a, r * 0.7);
+        break;
+      case 'rot':
+      case 'bladeFury':
+        break;
+      default:
+        pt.emit('burst', x, y, 12, color);
+    }
+  }
+
+  /** Sacude la cámara si el golpe ocurre cerca del héroe local. */
+  private shake(x: number, y: number, ms: number, intensity: number): void {
+    const l = this.world.heroes.find((h) => h.id === this.localId);
+    if (!l) return;
+    const d = Math.hypot(x - l.x, y - l.y);
+    if (d > 10) return;
+    this.scene.cameras.main.shake(ms, intensity * (1 - d / 12));
+  }
+
+  /** Estelas de proyectiles y partículas de auras/canalizaciones (20 por segundo). */
+  private ambientParticles(now: number): void {
+    if (now - this.lastAmbient < 0.05) return;
+    this.lastAmbient = now;
+    const pt = this.particles;
+    const world = this.world;
+    for (const p of world.projectiles) {
+      switch (p.fx) {
+        case 'fireWave':
+          pt.emit('ember', p.x, p.y, 3, 0xffa040, p.radius);
+          break;
+        case 'ice':
+          pt.emit('flake', p.x, p.y, 1, 0xd7f3ff);
+          break;
+        case 'assassinate':
+          pt.emit('ember', p.x, p.y, 3, 0xff4040);
+          break;
+        case 'bullet':
+          pt.emit('ember', p.x, p.y, 1, 0xffe9a0);
+          break;
+      }
+    }
+    for (const z of world.zones) {
+      if (!z.triggered) continue;
+      const owner = world.heroes.find((h) => h.id === z.ownerId);
+      if (owner && !owner.visibleTo[this.localTeam]) continue;
+      if (z.fx === 'rot') pt.emit('smoke', z.x, z.y, 2, 0x7fbf3f, z.radius * 0.8);
+      else if (z.fx === 'bladeFury') pt.emit('spark', z.x, z.y, 2, 0xffd27a, z.radius * 0.7);
+      else if (z.fx === 'shrapnel') pt.emit('spark', z.x, z.y, 2, 0xffd27a, z.radius * 0.8);
+    }
+    for (const h of world.heroes) {
+      const c = h.channel;
+      if (h.alive && c && c.def.radius && h.visibleTo[this.localTeam]) pt.emit('flake', h.x, h.y, 3, 0xd7f3ff, c.def.radius);
     }
   }
 
@@ -163,6 +293,7 @@ export class WorldRenderer {
     this.drawGems(alpha, now, simTime);
     this.drawEntities(alpha, now);
     this.fx.update(now);
+    this.ambientParticles(now);
   }
 
   /** Posición interpolada de un héroe (tiles). */
@@ -452,5 +583,6 @@ export class WorldRenderer {
     this.entityGfx.destroy();
     this.gemGfx.destroy();
     this.fx.destroy();
+    this.particles.destroy();
   }
 }

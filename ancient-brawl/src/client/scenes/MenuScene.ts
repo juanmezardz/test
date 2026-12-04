@@ -2,7 +2,9 @@ import Phaser from 'phaser';
 import { effectiveReach } from '../../sim/abilities/common';
 import type { HeroDef } from '../../sim/defs';
 import { playableHeroes } from '../../sim/heroDefs';
+import { sfx } from '../audio/Sfx';
 import { darken, hex, lighten } from '../config';
+import { isTouchDevice } from '../input/TouchInput';
 import { button, drawBackground, makeText, uiScale } from '../ui';
 
 const STORAGE_KEY = 'ancientBrawl.hero';
@@ -68,6 +70,7 @@ export class MenuScene extends Phaser.Scene {
 
   private select(i: number): void {
     if (i === this.selected) return;
+    sfx.play('click', 0.5);
     this.selected = i;
     this.drawCards();
     this.buildDetail();
@@ -95,7 +98,26 @@ export class MenuScene extends Phaser.Scene {
     title.setStroke('#3b1d00', 8 * u).setShadow(0, 4 * u, '#000000', 0, true, true);
     const sub = makeText(this, w / 2, 20 * u + titleSize * u * 1.3, 'Brawler 3v3 con héroes inspirados en Dota 2', 17 * u, '#cfd8ff', false).setOrigin(0.5, 0);
     this.root.add([title, sub]);
-    const top = sub.y + sub.height + 18 * u;
+    let top = sub.y + sub.height + 18 * u;
+    const touch = isTouchDevice();
+    if (!landscape && touch) {
+      const tip = makeText(this, w / 2, top - 8 * u, '↻ Gira el teléfono para jugar mejor', 14 * u, '#ffd23f', false).setOrigin(0.5, 0);
+      this.root.add(tip);
+      top += tip.height + 4 * u;
+    }
+
+    // Íconos: sonido (arriba a la derecha) y pantalla completa (arriba a la izquierda).
+    const iconR = 22 * u;
+    const iy = 18 * u + iconR;
+    const sx = w - 18 * u - iconR;
+    this.iconButton(sx, iy, iconR, (g) => this.drawSpeaker(g, sx, iy, iconR, sfx.muted), () => {
+      sfx.toggleMuted();
+      this.build();
+    });
+    if (this.scale.fullscreen.available) {
+      const fx = 18 * u + iconR;
+      this.iconButton(fx, iy, iconR, (g) => this.drawFullscreenIcon(g, fx, iy, iconR), () => this.toggleFullscreen());
+    }
 
     // Áreas: tarjetas y detalle (lado a lado u apiladas).
     const margin = 28 * u;
@@ -143,7 +165,8 @@ export class MenuScene extends Phaser.Scene {
       const bx = this.detailArea.x + this.detailArea.w / 2;
       button(this, this.root, bx + 70 * u, by, 300 * u, btnH, '¡JUGAR!  Atrapagemas 3v3', 0x22a447, u, () => this.start('gemGrab'), 23);
       button(this, this.root, bx - 170 * u, by, 160 * u, btnH * 0.85, 'Práctica', 0x3b5bdb, u, () => this.start('training'), 21);
-      const hint = makeText(this, cards.x + cards.w / 2, by, '← → elegir · Enter jugar · P práctica', 15 * u, '#8c96bd', false).setOrigin(0.5, 0.5);
+      const hintText = touch ? 'Toca un héroe para ver sus habilidades' : '← → elegir · Enter jugar · P práctica · M sonido';
+      const hint = makeText(this, cards.x + cards.w / 2, by, hintText, 15 * u, '#8c96bd', false).setOrigin(0.5, 0.5);
       this.root.add(hint);
     } else {
       const bw = Math.min(w - margin * 2, 460 * u);
@@ -154,6 +177,79 @@ export class MenuScene extends Phaser.Scene {
     this.detail = this.add.container(0, 0);
     this.root.add(this.detail);
     this.buildDetail();
+  }
+
+  /** Botón redondo con un ícono dibujado. */
+  private iconButton(x: number, y: number, r: number, draw: (g: Phaser.GameObjects.Graphics) => void, onClick: () => void): void {
+    const u = this.u;
+    const g = this.add.graphics();
+    g.fillStyle(0x000000, 0.35);
+    g.fillCircle(x, y + 3 * u, r);
+    g.fillStyle(0x2a3354, 1);
+    g.fillCircle(x, y, r);
+    g.lineStyle(2 * u, 0x8c96bd, 1);
+    g.strokeCircle(x, y, r);
+    draw(g);
+    const zone = this.add.zone(x, y, r * 2.3, r * 2.3).setInteractive({ useHandCursor: true });
+    zone.on('pointerup', () => {
+      sfx.play('click', 0.6);
+      onClick();
+    });
+    this.root.add([g, zone]);
+  }
+
+  private drawSpeaker(g: Phaser.GameObjects.Graphics, x: number, y: number, r: number, muted: boolean): void {
+    const u = this.u;
+    const s = r * 0.5;
+    const cx = x - s * 0.25;
+    g.fillStyle(0xffffff, 1);
+    g.fillRect(cx - s * 0.9, y - s * 0.35, s * 0.5, s * 0.7);
+    g.fillPoints(
+      [
+        { x: cx - s * 0.45, y: y - s * 0.35 },
+        { x: cx + s * 0.25, y: y - s * 0.95 },
+        { x: cx + s * 0.25, y: y + s * 0.95 },
+        { x: cx - s * 0.45, y: y + s * 0.35 },
+      ],
+      true,
+    );
+    if (muted) {
+      g.lineStyle(3 * u, 0xff6b6b, 1);
+      g.lineBetween(cx + s * 0.55, y - s * 0.45, cx + s * 1.25, y + s * 0.45);
+      g.lineBetween(cx + s * 1.25, y - s * 0.45, cx + s * 0.55, y + s * 0.45);
+    } else {
+      g.lineStyle(2.5 * u, 0xffffff, 1);
+      for (const rr of [0.6, 1.05]) {
+        g.beginPath();
+        g.arc(cx + s * 0.25, y, s * rr, -0.8, 0.8, false);
+        g.strokePath();
+      }
+    }
+  }
+
+  private drawFullscreenIcon(g: Phaser.GameObjects.Graphics, x: number, y: number, r: number): void {
+    const s = r * 0.45;
+    const l = s * 0.6;
+    g.lineStyle(3 * this.u, 0xffffff, 1);
+    for (const ax of [-1, 1]) {
+      for (const ay of [-1, 1]) {
+        const cx = x + ax * s;
+        const cy = y + ay * s;
+        g.lineBetween(cx, cy, cx - ax * l, cy);
+        g.lineBetween(cx, cy, cx, cy - ay * l);
+      }
+    }
+  }
+
+  /** Pantalla completa (en celulares además intenta fijar la orientación horizontal). */
+  private toggleFullscreen(): void {
+    if (this.scale.isFullscreen) {
+      this.scale.stopFullscreen();
+      return;
+    }
+    this.scale.startFullscreen();
+    const o = screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> };
+    o?.lock?.('landscape').catch(() => {});
   }
 
   private drawCards(): void {
@@ -217,11 +313,13 @@ export class MenuScene extends Phaser.Scene {
       cy += desc.height + 10 * u;
     }
 
-    // Estadísticas comparables.
+    // Estadísticas comparables (relativas al mejor héroe en cada una).
+    const max = (f: (h: HeroDef) => number) => Math.max(...this.heroes.map(f));
+    const reach = effectiveReach(hero.basic);
     const stats: [string, number, string][] = [
-      ['Vida', hero.hp / 6200, String(hero.hp)],
-      ['Velocidad', hero.speed / 3.2, hero.speed.toFixed(2)],
-      ['Alcance', Math.min(1, effectiveReach(hero.basic) / 10.5), `${effectiveReach(hero.basic).toFixed(1)} tiles`],
+      ['Vida', hero.hp / max((h) => h.hp), String(hero.hp)],
+      ['Velocidad', hero.speed / max((h) => h.speed), hero.speed.toFixed(2)],
+      ['Alcance', reach / max((h) => effectiveReach(h.basic)), `${reach.toFixed(1)} tiles`],
     ];
     const barX = x + pad + 92 * u;
     const barW = Math.max(60 * u, w - pad * 2 - 92 * u - 86 * u);
@@ -245,13 +343,26 @@ export class MenuScene extends Phaser.Scene {
       ['PASIVA', hero.passive.name, hero.passive.description, 0xb8f28a],
     ];
     const tagW = 74 * u;
-    for (const [tag, abName, desc, color] of rows) {
-      if (cy > y + h - 20 * u) break;
-      const tagT = makeText(this, x + pad, cy, tag, 12 * u, hex(color)).setOrigin(0, 0);
-      const txt = makeText(this, x + pad + tagW, cy - 1 * u, compact ? abName : `${abName}: ${desc}`, 14 * u, '#eef1ff', false).setOrigin(0, 0);
-      txt.setWordWrapWidth(w - pad * 2 - tagW);
-      this.detail.add([tagT, txt]);
-      cy += Math.max(tagT.height, txt.height) + 7 * u;
-    }
+    const startY = cy;
+    // Intenta con descripción completa; si no cabe, letra más chica; si
+    // tampoco, sólo los nombres.
+    const tryRows = (full: boolean, size: number, gap: number): boolean => {
+      let yy = startY;
+      const objs: Phaser.GameObjects.Text[] = [];
+      for (const [tag, abName, desc, color] of rows) {
+        const tagT = makeText(this, x + pad, yy, tag, Math.min(12, size - 1) * u, hex(color)).setOrigin(0, 0);
+        const txt = makeText(this, x + pad + tagW, yy - 1 * u, full ? `${abName}: ${desc}` : abName, size * u, '#eef1ff', false).setOrigin(0, 0);
+        txt.setWordWrapWidth(w - pad * 2 - tagW);
+        objs.push(tagT, txt);
+        yy += Math.max(tagT.height, txt.height) + gap * u;
+      }
+      if (yy - gap * u > y + h - 8 * u) {
+        for (const o of objs) o.destroy();
+        return false;
+      }
+      this.detail.add(objs);
+      return true;
+    };
+    if (!tryRows(true, 14, 7) && !tryRows(true, 12, 4)) tryRows(false, 14, 6);
   }
 }

@@ -1,4 +1,5 @@
 import Phaser from 'phaser';
+import { installAudioUnlock, sfx } from './client/audio/Sfx';
 import { DPR } from './client/config';
 import { BootScene } from './client/scenes/BootScene';
 import { GameScene } from './client/scenes/GameScene';
@@ -37,7 +38,9 @@ function onResize(): void {
   }, 100);
 }
 window.addEventListener('resize', onResize);
+installAudioUnlock();
 window.addEventListener('orientationchange', onResize);
 
 // Útil para depurar desde la consola del navegador.
 (window as unknown as { game: Phaser.Game }).game = game;
+if (import.meta.env.DEV) (window as unknown as { sfx: typeof sfx }).sfx = sfx;
