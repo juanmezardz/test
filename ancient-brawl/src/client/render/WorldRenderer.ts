@@ -16,6 +16,7 @@ export class WorldRenderer {
   private heroViews = new Map<number, HeroView>();
   private zoneGfx: Phaser.GameObjects.Graphics;
   private entityGfx: Phaser.GameObjects.Graphics;
+  private gemGfx: Phaser.GameObjects.Graphics;
   /** Equipo cuyo punto de vista se dibuja (visibilidad en arbustos). */
   readonly localTeam: number;
 
@@ -29,6 +30,7 @@ export class WorldRenderer {
     this.mapRenderer = new MapRenderer(scene, world.map);
     this.zoneGfx = scene.add.graphics().setDepth(3);
     this.entityGfx = scene.add.graphics().setDepth(20);
+    this.gemGfx = scene.add.graphics().setDepth(8);
     this.fx = new FxLayer(scene);
     for (const h of world.heroes) this.ensureView(h);
   }
@@ -115,6 +117,20 @@ export class WorldRenderer {
           fx.puff(now, e.tx + 0.5, e.ty + 0.5, 0xc98a4a, 0.8);
           fx.ring(now, e.tx + 0.5, e.ty + 0.5, 0.2, 0.9, 0xd9a05a, 0.3, 5);
           break;
+        case 'gem': {
+          if (e.kind === 'spawn') {
+            fx.ring(now, e.x, e.y, 0.3, 1.3, 0xc084fc, 0.45, 5);
+          } else if (e.kind === 'drop') {
+            fx.ring(now, e.x, e.y, 0.2, 1.6, 0xc084fc, 0.5, 6);
+          } else {
+            const h = this.world.heroes.find((x) => x.id === e.id);
+            if (h && h.visibleTo[this.localTeam]) {
+              fx.puff(now, e.x, e.y, 0xd8b4fe, 0.5);
+              fx.popup(now, e.x, e.y, '+1', 0xe9d5ff, 18, 0.7);
+            }
+          }
+          break;
+        }
         case 'castFail':
           if (e.id === this.localId) {
             const h = this.world.heroes.find((x) => x.id === e.id);
@@ -144,6 +160,7 @@ export class WorldRenderer {
     }
 
     this.drawZones(simTime, now);
+    this.drawGems(alpha, now, simTime);
     this.drawEntities(alpha, now);
     this.fx.update(now);
   }
@@ -205,6 +222,45 @@ export class WorldRenderer {
       const a = (seed / 997) * Math.PI * 2;
       const d = (((seed * 7) % 100) / 100) * r * 0.9;
       g.fillCircle(x + Math.cos(a) * d, y + Math.sin(a) * d, 3);
+    }
+  }
+
+  /** Gemas sueltas (rombos morados que flotan) y brillo de la mina. */
+  private drawGems(alpha: number, now: number, simTime: number): void {
+    const g = this.gemGfx;
+    g.clear();
+    const m = this.world.mode;
+    if (m.kind === 'gemGrab' && !m.ended) {
+      // La mina brilla justo antes de soltar una gema.
+      const left = m.nextGemAt - simTime;
+      if (left < 1.2) {
+        const k = 1 - Math.max(0, left) / 1.2;
+        const mx = this.world.map.gemMine.x * TILE;
+        const my = this.world.map.gemMine.y * TILE;
+        g.fillStyle(0xc084fc, 0.15 + 0.25 * k);
+        g.fillCircle(mx, my, TILE * (0.5 + 0.4 * k));
+        g.lineStyle(4, 0xe9d5ff, 0.3 + 0.5 * k);
+        g.strokeCircle(mx, my, TILE * (1.1 - 0.4 * k));
+      }
+    }
+    for (const gem of this.world.gems) {
+      const x = (gem.prevX + (gem.x - gem.prevX) * alpha) * TILE;
+      const y = (gem.prevY + (gem.y - gem.prevY) * alpha) * TILE;
+      const bob = Math.sin(now * 4 + gem.id * 1.7) * 4;
+      const a = simTime < gem.pickableAt ? 0.7 : 1;
+      const s = 15;
+      g.fillStyle(0x000000, 0.25);
+      g.fillEllipse(x, y + 12, 26 - bob, 9);
+      const cy = y - 6 + bob;
+      g.fillStyle(0x5b21b6, a);
+      g.fillPoints([{ x, y: cy - s - 2 }, { x: x + s * 0.75 + 2, y: cy }, { x, y: cy + s + 2 }, { x: x - s * 0.75 - 2, y: cy }], true);
+      g.fillStyle(0xa855f7, a);
+      g.fillPoints([{ x, y: cy - s }, { x: x + s * 0.75, y: cy }, { x, y: cy + s }, { x: x - s * 0.75, y: cy }], true);
+      g.fillStyle(0xe9d5ff, a * 0.9);
+      g.fillTriangle(x, cy - s, x - s * 0.75, cy, x - s * 0.2, cy - s * 0.1);
+      const tw = 0.5 + 0.5 * Math.sin(now * 6 + gem.id);
+      g.fillStyle(0xffffff, a * tw);
+      g.fillCircle(x + s * 0.3, cy - s * 0.35, 2.5);
     }
   }
 
@@ -394,6 +450,7 @@ export class WorldRenderer {
     this.mapRenderer.destroy();
     this.zoneGfx.destroy();
     this.entityGfx.destroy();
+    this.gemGfx.destroy();
     this.fx.destroy();
   }
 }

@@ -24,6 +24,8 @@ export class DesktopInput {
   pointerActive = false;
   /** ¿Se puede empezar a apuntar esta habilidad? (súper cargado, gadget listo). */
   canAim: (slot: Slot) => boolean = () => true;
+  /** Devuelve true si el click cae sobre el HUD (no debe disparar en el mundo). */
+  blockPointer: (x: number, y: number) => boolean = () => false;
 
   constructor(private scene: Phaser.Scene) {
     const kb = scene.input.keyboard!;
@@ -48,6 +50,7 @@ export class DesktopInput {
   private onPointerDown(p: Phaser.Input.Pointer): void {
     if (p.wasTouch) return; // el táctil lo maneja TouchInput
     this.pointerActive = true;
+    if (this.blockPointer(p.x, p.y)) return;
     if (p.rightButtonDown()) this.beginAim('super');
     else if (p.leftButtonDown()) this.queueCast('basic');
   }
@@ -65,6 +68,12 @@ export class DesktopInput {
   /** Cancela el apuntado en curso (ej. si murió). */
   cancelAim(): void {
     this.aiming = null;
+  }
+
+  /** Descarta apuntados y lanzamientos pendientes (al pausar/reanudar). */
+  reset(): void {
+    this.aiming = null;
+    this.queue.length = 0;
   }
 
   private releaseAim(slot: Slot): void {

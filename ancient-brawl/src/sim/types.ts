@@ -140,7 +140,10 @@ export interface HeroState {
   inBush: boolean;
   /** ¿Lo ve el equipo 0 / el equipo 1? */
   visibleTo: [boolean, boolean];
+  /** Gemas que lleva encima ahora. */
   gems: number;
+  /** Gemas recogidas en toda la partida (estadística). */
+  gemsPicked: number;
   kills: number;
   deaths: number;
   damageDealt: number;
@@ -330,6 +333,7 @@ export type SimEvent =
   | { t: 'blink'; id: number; x1: number; y1: number; x2: number; y2: number }
   | { t: 'text'; id: number; text: string; color: number }
   | { t: 'castFail'; id: number; slot: Slot; reason: string }
+  /** id = gema (spawn) o héroe que la recogió/soltó (pickup/drop). */
   | { t: 'gem'; kind: 'spawn' | 'pickup' | 'drop'; x: number; y: number; id: number }
   | { t: 'wallUp'; ax: number; ay: number; bx: number; by: number; color: number }
   | { t: 'channel'; id: number; state: 'start' | 'end' | 'cancel' }

@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 
-/** Escena inicial: prepara recursos generados por código y arranca el juego. */
+/** Escena inicial: prepara recursos generados por código y abre el menú. */
 export class BootScene extends Phaser.Scene {
   constructor() {
     super('BootScene');
@@ -13,6 +13,6 @@ export class BootScene extends Phaser.Scene {
     g.fillCircle(8, 8, 8);
     g.generateTexture('dot', 16, 16);
     g.destroy();
-    this.scene.start('GameScene', { mode: 'training', heroId: 'pudge' });
+    this.scene.start('MenuScene');
   }
 }

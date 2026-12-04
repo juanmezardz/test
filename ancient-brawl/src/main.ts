@@ -3,6 +3,8 @@ import { DPR } from './client/config';
 import { BootScene } from './client/scenes/BootScene';
 import { GameScene } from './client/scenes/GameScene';
 import { HudScene } from './client/scenes/HudScene';
+import { MenuScene } from './client/scenes/MenuScene';
+import { ResultScene } from './client/scenes/ResultScene';
 
 // El canvas se crea al tamaño real en píxeles del dispositivo (DPR) y se
 // escala con CSS al tamaño de la ventana: así se ve nítido en celulares.
@@ -24,7 +26,7 @@ const game = new Phaser.Game({
     powerPreference: 'high-performance',
   },
   disableContextMenu: true,
-  scene: [BootScene, GameScene, HudScene],
+  scene: [BootScene, MenuScene, GameScene, HudScene, ResultScene],
 });
 
 let resizeTimer = 0;

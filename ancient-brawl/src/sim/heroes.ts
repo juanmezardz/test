@@ -58,6 +58,7 @@ export function createHero(world: World, cfg: PlayerSlotConfig, spawn: Vec2): He
     inBush: false,
     visibleTo: [true, true],
     gems: 0,
+    gemsPicked: 0,
     kills: 0,
     deaths: 0,
     damageDealt: 0,

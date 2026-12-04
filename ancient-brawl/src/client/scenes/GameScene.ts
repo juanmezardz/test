@@ -1,8 +1,11 @@
 import Phaser from 'phaser';
+import type { BotBrain } from '../../sim/ai';
+import { createBots, updateBots } from '../../sim/ai';
 import { SIM_DT } from '../../sim/constants';
 import { getHeroDef, playableHeroes } from '../../sim/heroDefs';
 import type { PlayerInput } from '../../sim/input';
-import type { HeroState, ModeKind, PlayerSlotConfig, World } from '../../sim/types';
+import { gemGrabMatch } from '../../sim/match';
+import type { HeroState, MatchConfig, ModeKind, PlayerSlotConfig, TeamId, World } from '../../sim/types';
 import { createWorld, stepWorld } from '../../sim/world';
 import { CRYSTAL_MINE } from '../../data/maps/crystalMine';
 import { MIN_VISIBLE_TILES, TILE } from '../config';
@@ -15,6 +18,28 @@ export interface GameSceneData {
   heroId: string;
   seed?: number;
 }
+
+/** Resumen de la partida que recibe la pantalla de resultados. */
+export interface MatchSummary {
+  heroId: string;
+  winner: TeamId | -1;
+  localTeam: TeamId;
+  teamGems: [number, number];
+  duration: number;
+  players: {
+    name: string;
+    defId: string;
+    team: TeamId;
+    isLocal: boolean;
+    kills: number;
+    deaths: number;
+    damage: number;
+    gems: number;
+  }[];
+}
+
+/** Segundos que se muestra el cartel de fin antes de ir a resultados. */
+const END_BANNER_TIME = 3;
 
 /**
  * Escena de juego: corre la simulación a paso fijo (60 Hz) con acumulador y
@@ -33,6 +58,11 @@ export class GameScene extends Phaser.Scene {
   private camX = 0;
   private camY = 0;
   private lastAlpha = 1;
+  private bots: BotBrain[] = [];
+  /** Pausa (sólo detiene la simulación; el render sigue). */
+  paused = false;
+  /** Momento (s, reloj real) en que terminó la partida, o -1. */
+  endedAt = -1;
 
   constructor() {
     super('GameScene');
@@ -46,18 +76,21 @@ export class GameScene extends Phaser.Scene {
     };
     this.acc = 0;
     this.inputs = new Map();
+    this.paused = false;
+    this.endedAt = -1;
   }
 
   create(): void {
-    this.world = createWorld({ mode: this.settings.mode, seed: this.settings.seed!, players: this.buildPlayers() });
-    const local = this.world.heroes[0];
+    this.world = createWorld(this.buildMatch());
+    const local = this.world.heroes.find((h) => !h.isBot && !h.isDummy)!;
     this.localId = local.id;
+    this.bots = createBots(this.world);
     this.view = new WorldRenderer(this, this.world, this.localId);
     this.indicatorGfx = this.add.graphics().setDepth(5);
     this.desktop = new DesktopInput(this);
     this.desktop.canAim = (slot) => {
       const h = this.localHero;
-      if (!h.alive) return false;
+      if (!h.alive || this.paused || this.endedAt >= 0) return false;
       return slot === 'super' ? h.superCharge >= 1 : slot === 'gadget' ? h.gadgetCd <= 0 : true;
     };
 
@@ -77,7 +110,11 @@ export class GameScene extends Phaser.Scene {
   }
 
   private onKey(e: KeyboardEvent): void {
-    if (this.settings.mode !== 'training') return;
+    if (e.key === 'Escape') {
+      this.setPaused(!this.paused);
+      return;
+    }
+    if (this.settings.mode !== 'training' || this.paused) return;
     const n = Number.parseInt(e.key, 10);
     const heroes = playableHeroes();
     if (n >= 1 && n <= heroes.length) {
@@ -90,7 +127,25 @@ export class GameScene extends Phaser.Scene {
     }
   }
 
-  private buildPlayers(): PlayerSlotConfig[] {
+  /** Pausa o reanuda (no se puede pausar con la partida terminada). */
+  setPaused(p: boolean): void {
+    if (this.endedAt >= 0) return;
+    this.paused = p;
+    this.acc = 0;
+    this.desktop.reset();
+  }
+
+  quitToMenu(): void {
+    this.scene.start('MenuScene');
+  }
+
+  private buildMatch(): MatchConfig {
+    const seed = this.settings.seed!;
+    if (this.settings.mode === 'gemGrab') return gemGrabMatch(seed, this.settings.heroId);
+    return { mode: 'training', seed, players: this.buildTrainingPlayers() };
+  }
+
+  private buildTrainingPlayers(): PlayerSlotConfig[] {
     const map = CRYSTAL_MINE;
     const [sx, sy] = map.trainingSpawn;
     const players: PlayerSlotConfig[] = [{ team: 0, heroId: this.settings.heroId, isBot: false, name: 'Tú', spawn: { x: sx, y: sy } }];
@@ -125,17 +180,27 @@ export class GameScene extends Phaser.Scene {
   update(time: number, delta: number): void {
     const now = time / 1000;
     const dtReal = Math.min(delta, 100) / 1000;
-    this.acc += dtReal;
+    if (!this.paused) this.acc += dtReal;
     let steps = 0;
     while (this.acc >= SIM_DT && steps < 8) {
       const hero = this.localHero;
+      updateBots(this.world, this.bots, this.inputs);
       this.inputs.set(this.localId, this.desktop.buildInput(hero));
       stepWorld(this.world, this.inputs);
       this.view.handleEvents(this.world.events, now);
+      this.events.emit('simEvents', this.world.events, now);
       this.acc -= SIM_DT;
       steps++;
+      if (this.world.mode.ended && this.endedAt < 0) {
+        this.endedAt = now;
+        this.desktop.cancelAim();
+      }
     }
     if (steps >= 8) this.acc = 0;
+    if (this.endedAt >= 0 && now - this.endedAt >= END_BANNER_TIME) {
+      this.scene.start('ResultScene', this.summary());
+      return;
+    }
     const alpha = Math.min(1, this.acc / SIM_DT);
     this.lastAlpha = alpha;
     this.view.render(alpha, now);
@@ -180,6 +245,30 @@ export class GameScene extends Phaser.Scene {
     const cx = viewW >= mapW + margin * 2 ? mapW / 2 : Phaser.Math.Clamp(this.camX, viewW / 2 - margin, mapW - viewW / 2 + margin);
     const cy = viewH >= mapH + margin * 2 ? mapH / 2 : Phaser.Math.Clamp(this.camY, viewH / 2 - margin, mapH - viewH / 2 + margin);
     cam.centerOn(cx, cy);
+  }
+
+  private summary(): MatchSummary {
+    const w = this.world;
+    const local = this.localHero;
+    return {
+      heroId: this.settings.heroId,
+      winner: w.mode.winner ?? -1,
+      localTeam: local.team,
+      teamGems: [w.mode.teamGems[0], w.mode.teamGems[1]],
+      duration: w.time,
+      players: w.heroes
+        .filter((h) => !h.isDummy)
+        .map((h) => ({
+          name: h.name,
+          defId: h.defId,
+          team: h.team,
+          isLocal: h.id === this.localId,
+          kills: h.kills,
+          deaths: h.deaths,
+          damage: h.damageDealt,
+          gems: h.gemsPicked,
+        })),
+    };
   }
 
   get renderAlpha(): number {
