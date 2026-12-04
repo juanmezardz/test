@@ -1,0 +1,21 @@
+{
+  "name": "ancient-brawl",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Prototipo de brawler top-down 3v3 (estilo Brawl Stars) con héroes inspirados en Dota 2. Phaser 3 + TypeScript + Vite.",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "phaser": "^3.90.0"
+  },
+  "devDependencies": {
+    "tsx": "^4.23.15",
+    "typescript": "~5.9.3",
+    "vite": "^8.4.1"
+  }
+}

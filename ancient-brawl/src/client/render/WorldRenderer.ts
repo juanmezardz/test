@@ -1,0 +1,284 @@
+import Phaser from 'phaser';
+import { getHeroDef } from '../../sim/heroDefs';
+import type { HeroState, ProjectileState, SimEvent, World, ZoneState } from '../../sim/types';
+import { lighten, TILE } from '../config';
+import { FxLayer } from './FxLayer';
+import { HeroView } from './HeroView';
+import { MapRenderer } from './MapRenderer';
+
+/**
+ * Dibuja el estado de la simulación. Sólo LEE el mundo: nunca lo modifica.
+ * Las posiciones se interpolan entre el tick anterior y el actual (alpha).
+ */
+export class WorldRenderer {
+  readonly fx: FxLayer;
+  private mapRenderer: MapRenderer;
+  private heroViews = new Map<number, HeroView>();
+  private zoneGfx: Phaser.GameObjects.Graphics;
+  private entityGfx: Phaser.GameObjects.Graphics;
+  /** Equipo cuyo punto de vista se dibuja (visibilidad en arbustos). */
+  readonly localTeam: number;
+
+  constructor(
+    private scene: Phaser.Scene,
+    private world: World,
+    private localId: number,
+  ) {
+    const local = world.heroes.find((h) => h.id === localId);
+    this.localTeam = local ? local.team : 0;
+    this.mapRenderer = new MapRenderer(scene, world.map);
+    this.zoneGfx = scene.add.graphics().setDepth(3);
+    this.entityGfx = scene.add.graphics().setDepth(20);
+    this.fx = new FxLayer(scene);
+    for (const h of world.heroes) this.ensureView(h);
+  }
+
+  private ensureView(h: HeroState): HeroView {
+    let v = this.heroViews.get(h.id);
+    if (!v) {
+      v = new HeroView(this.scene, h, getHeroDef(h.defId), h.id === this.localId, this.localTeam);
+      this.heroViews.set(h.id, v);
+    }
+    return v;
+  }
+
+  /** Interpreta los eventos de un tick (efectos visuales y números). */
+  handleEvents(events: readonly SimEvent[], now: number): void {
+    const fx = this.fx;
+    for (const e of events) {
+      switch (e.t) {
+        case 'damage': {
+          const v = this.heroViews.get(e.id);
+          v?.flash(now);
+          const target = this.world.heroes.find((h) => h.id === e.id);
+          if (target && !target.visibleTo[this.localTeam] && target.alive) break;
+          const own = e.id === this.localId;
+          const color = e.crit ? 0xffd23f : own ? 0xff6b6b : 0xffffff;
+          fx.popup(now, e.x, e.y, e.crit ? `${e.amount}!` : String(e.amount), color, e.dot ? 16 : e.crit ? 30 : 22);
+          if (!e.dot) fx.puff(now, e.x, e.y, 0xffffff, 0.3);
+          break;
+        }
+        case 'heal':
+          fx.popup(now, e.x, e.y, `+${e.amount}`, 0x6cff6c, 18);
+          break;
+        case 'cast':
+          if (e.kind === 'cone') fx.slash(now, e.x, e.y, e.angle, e.halfAngle, e.range, e.color);
+          break;
+        case 'projEnd':
+          fx.puff(now, e.x, e.y, e.color, e.reason === 'wall' ? 0.3 : 0.4);
+          break;
+        case 'zone':
+          fx.ring(now, e.x, e.y, e.radius * 0.4, e.radius, e.color, e.slot === 'super' ? 0.5 : 0.3, e.slot === 'super' ? 10 : 6);
+          break;
+        case 'death':
+          fx.ring(now, e.x, e.y, 0.2, 1.4, 0xffffff, 0.5, 8);
+          fx.disc(now, e.x, e.y, 0.9, 0x222222, 0.6);
+          break;
+        case 'respawn':
+          fx.ring(now, e.x, e.y, 1.2, 0.3, 0xffffff, 0.4, 5);
+          break;
+        case 'text': {
+          const h = this.world.heroes.find((x) => x.id === e.id);
+          if (h && h.visibleTo[this.localTeam]) fx.popup(now, h.x, h.y - 0.4, e.text, e.color, 18, 1.1);
+          break;
+        }
+        case 'status': {
+          const h = this.world.heroes.find((x) => x.id === e.id);
+          if (!h || !h.visibleTo[this.localTeam]) break;
+          const label: Record<string, [string, number]> = {
+            stun: ['¡Aturdido!', 0xffe066],
+            root: ['¡Enraizado!', 0x9fe6ff],
+            knockback: ['¡Empujado!', 0xffffff],
+            pull: ['¡Atrapado!', 0xc0c8d0],
+          };
+          const l = label[e.status];
+          if (l) fx.popup(now, h.x, h.y - 0.4, l[0], l[1], 17, 0.9);
+          break;
+        }
+        case 'castFail':
+          if (e.id === this.localId) {
+            const h = this.world.heroes.find((x) => x.id === e.id);
+            if (h) fx.popup(now, h.x, h.y - 0.4, e.reason, 0xffb0b0, 16, 0.8);
+          }
+          break;
+        default:
+          break;
+      }
+    }
+  }
+
+  /**
+   * @param alpha fracción [0,1] entre el tick anterior y el actual
+   * @param now   tiempo real (s) para animaciones
+   */
+  render(alpha: number, now: number): void {
+    const world = this.world;
+    const simTime = world.time - (1 - alpha) * world.dt;
+    this.mapRenderer.update();
+
+    for (const h of world.heroes) {
+      const v = this.ensureView(h);
+      const x = (h.prevX + (h.x - h.prevX) * alpha) * TILE;
+      const y = (h.prevY + (h.y - h.prevY) * alpha) * TILE;
+      v.update(h, x, y, h.visibleTo[this.localTeam], now, simTime);
+    }
+
+    this.drawZones(simTime, now);
+    this.drawEntities(alpha, now);
+    this.fx.update(now);
+  }
+
+  /** Posición interpolada de un héroe (tiles). */
+  heroPos(h: HeroState, alpha: number): { x: number; y: number } {
+    return { x: h.prevX + (h.x - h.prevX) * alpha, y: h.prevY + (h.y - h.prevY) * alpha };
+  }
+
+  private drawZones(simTime: number, now: number): void {
+    const g = this.zoneGfx;
+    g.clear();
+    for (const z of this.world.zones) this.drawZone(g, z, simTime, now);
+  }
+
+  private drawZone(g: Phaser.GameObjects.Graphics, z: ZoneState, simTime: number, now: number): void {
+    const x = z.x * TILE;
+    const y = z.y * TILE;
+    const r = z.radius * TILE;
+    if (!z.triggered) {
+      // Aviso: círculo que se llena hasta explotar.
+      const total = Math.max(0.01, z.triggerAt - z.createdAt);
+      const p = Math.max(0, Math.min(1, (simTime - z.createdAt) / total));
+      g.fillStyle(z.color, 0.12);
+      g.fillCircle(x, y, r);
+      g.lineStyle(3, z.color, 0.75);
+      g.strokeCircle(x, y, r);
+      g.fillStyle(z.color, 0.3);
+      g.fillCircle(x, y, r * p);
+      return;
+    }
+    if (z.attachId >= 0) {
+      // Aura que sigue al héroe.
+      const pulse = 0.5 + 0.5 * Math.sin(now * 8);
+      g.fillStyle(z.color, 0.14 + pulse * 0.06);
+      g.fillCircle(x, y, r);
+      g.lineStyle(3, z.color, 0.6);
+      g.strokeCircle(x, y, r);
+      const spin = now * (z.fx === 'bladeFury' ? 14 : 3);
+      g.lineStyle(z.fx === 'bladeFury' ? 7 : 4, lighten(z.color, 0.3), 0.8);
+      for (let i = 0; i < 3; i++) {
+        const a = spin + (i * Math.PI * 2) / 3;
+        g.beginPath();
+        g.arc(x, y, r * 0.78, a, a + 0.9, false);
+        g.strokePath();
+      }
+      return;
+    }
+    // Zona persistente (Shrapnel, etc.).
+    const remaining = z.endsAt - simTime;
+    const fade = Math.min(1, remaining / 0.3);
+    g.fillStyle(z.color, 0.16 * fade);
+    g.fillCircle(x, y, r);
+    g.lineStyle(3, z.color, 0.7 * fade);
+    g.strokeCircle(x, y, r);
+    g.fillStyle(lighten(z.color, 0.4), 0.75 * fade);
+    for (let i = 0; i < 7; i++) {
+      const seed = (z.id * 13 + i * 71 + Math.floor(now * 10)) % 997;
+      const a = (seed / 997) * Math.PI * 2;
+      const d = (((seed * 7) % 100) / 100) * r * 0.9;
+      g.fillCircle(x + Math.cos(a) * d, y + Math.sin(a) * d, 3);
+    }
+  }
+
+  private drawEntities(alpha: number, now: number): void {
+    const g = this.entityGfx;
+    g.clear();
+    for (const p of this.world.projectiles) this.drawProjectile(g, p, alpha, now);
+  }
+
+  private drawProjectile(g: Phaser.GameObjects.Graphics, p: ProjectileState, alpha: number, now: number): void {
+    const x = (p.prevX + (p.x - p.prevX) * alpha) * TILE;
+    const y = (p.prevY + (p.y - p.prevY) * alpha) * TILE;
+    const r = Math.max(4, p.radius * TILE);
+    const ang = Math.atan2(p.dirY, p.dirX);
+    const tx = -Math.cos(ang);
+    const ty = -Math.sin(ang);
+    switch (p.fx) {
+      case 'bullet':
+      case 'assassinate': {
+        const big = p.fx === 'assassinate';
+        const trail = (big ? 1.6 : 1.0) * TILE;
+        g.lineStyle(big ? 10 : 5, p.color, 0.35);
+        g.lineBetween(x, y, x + tx * trail, y + ty * trail);
+        g.lineStyle(big ? 4 : 2, 0xffffff, 0.7);
+        g.lineBetween(x, y, x + tx * trail * 0.5, y + ty * trail * 0.5);
+        if (big) {
+          g.fillStyle(p.color, 0.3);
+          g.fillCircle(x, y, r * 2.2);
+        }
+        g.fillStyle(p.color, 1);
+        g.fillCircle(x, y, r * 1.1);
+        g.fillStyle(0xffffff, 1);
+        g.fillCircle(x, y, r * 0.5);
+        break;
+      }
+      case 'fireWave': {
+        // Media luna de fuego.
+        const R = r * 1.6;
+        const cx = x + tx * R * 0.6;
+        const cy = y + ty * R * 0.6;
+        g.lineStyle(r * 0.9, p.color, 0.85);
+        g.beginPath();
+        g.arc(cx, cy, R, ang - 0.9, ang + 0.9, false);
+        g.strokePath();
+        g.lineStyle(r * 0.35, 0xffe38a, 0.95);
+        g.beginPath();
+        g.arc(cx, cy, R, ang - 0.7, ang + 0.7, false);
+        g.strokePath();
+        break;
+      }
+      case 'ice': {
+        g.fillStyle(p.color, 0.35);
+        g.fillCircle(x + tx * r * 1.4, y + ty * r * 1.4, r * 0.8);
+        g.fillStyle(p.color, 0.95);
+        g.fillCircle(x, y, r);
+        g.fillStyle(0xffffff, 0.95);
+        g.fillCircle(x - r * 0.25, y - r * 0.25, r * 0.4);
+        break;
+      }
+      case 'hook': {
+        const owner = this.world.heroes.find((h) => h.id === p.ownerId);
+        if (owner) {
+          const op = this.heroPos(owner, alpha);
+          g.lineStyle(4, 0x6b7280, 1);
+          g.lineBetween(op.x * TILE, op.y * TILE, x, y);
+          g.lineStyle(2, 0xd1d5db, 1);
+          g.lineBetween(op.x * TILE, op.y * TILE, x, y);
+        }
+        g.fillStyle(0x9ca3af, 1);
+        g.fillCircle(x, y, r);
+        g.lineStyle(5, 0xe5e7eb, 1);
+        g.beginPath();
+        g.arc(x - tx * r * 0.2, y - ty * r * 0.2, r * 1.1, ang - 1.6, ang + 1.6, false);
+        g.strokePath();
+        break;
+      }
+      default: {
+        g.fillStyle(p.color, 1);
+        g.fillCircle(x, y, r);
+        break;
+      }
+    }
+    if (p.empowered) {
+      g.lineStyle(3, 0xffd23f, 0.6 + 0.4 * Math.sin(now * 30));
+      g.strokeCircle(x, y, r * 2);
+    }
+  }
+
+  destroy(): void {
+    for (const v of this.heroViews.values()) v.destroy();
+    this.heroViews.clear();
+    this.mapRenderer.destroy();
+    this.zoneGfx.destroy();
+    this.entityGfx.destroy();
+    this.fx.destroy();
+  }
+}
