@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 import { getHeroDef } from '../../sim/heroDefs';
-import type { HeroState, ProjectileState, SimEvent, World, ZoneState } from '../../sim/types';
+import type { BeamState, HeroState, ProjectileState, SimEvent, WallState, World, ZoneState } from '../../sim/types';
 import { lighten, TILE } from '../config';
 import { FxLayer } from './FxLayer';
 import { HeroView } from './HeroView';
@@ -95,6 +95,26 @@ export class WorldRenderer {
           if (l) fx.popup(now, h.x, h.y - 0.4, l[0], l[1], 17, 0.9);
           break;
         }
+        case 'beam':
+          fx.line(now, e.x1, e.y1, e.x2, e.y2, e.color, Math.max(8, e.width * TILE), e.fx === 'laguna' ? 0.45 : 0.3);
+          fx.puff(now, e.x2, e.y2, e.color, e.fx === 'laguna' ? 1.0 : 0.5);
+          break;
+        case 'blink':
+          fx.line(now, e.x1, e.y1, e.x2, e.y2, 0xffe066, 10, 0.3);
+          fx.ring(now, e.x2, e.y2, 0.2, 0.9, 0xffe066, 0.25, 4);
+          break;
+        case 'wallUp': {
+          const n = 6;
+          for (let i = 0; i <= n; i++) {
+            const t = i / n;
+            fx.puff(now, e.ax + (e.bx - e.ax) * t, e.ay + (e.by - e.ay) * t, 0xc49a6c, 0.6);
+          }
+          break;
+        }
+        case 'tile':
+          fx.puff(now, e.tx + 0.5, e.ty + 0.5, 0xc98a4a, 0.8);
+          fx.ring(now, e.tx + 0.5, e.ty + 0.5, 0.2, 0.9, 0xd9a05a, 0.3, 5);
+          break;
         case 'castFail':
           if (e.id === this.localId) {
             const h = this.world.heroes.find((x) => x.id === e.id);
@@ -191,7 +211,102 @@ export class WorldRenderer {
   private drawEntities(alpha: number, now: number): void {
     const g = this.entityGfx;
     g.clear();
+    const simTime = this.world.time - (1 - alpha) * this.world.dt;
+    for (const w of this.world.walls) this.drawWall(this.zoneGfx, w, simTime);
+    this.drawChannelsAndPulls(g, alpha, now);
     for (const p of this.world.projectiles) this.drawProjectile(g, p, alpha, now);
+    for (const b of this.world.beams) this.drawBeam(g, b, simTime, now);
+  }
+
+  private drawWall(g: Phaser.GameObjects.Graphics, w: WallState, simTime: number): void {
+    const life = Math.max(0, Math.min(1, (w.endsAt - simTime) / 0.4));
+    const grow = Math.max(0, Math.min(1, (simTime - w.createdAt) / 0.12));
+    const ax = w.ax * TILE;
+    const ay = w.ay * TILE;
+    const bx = (w.ax + (w.bx - w.ax) * grow) * TILE;
+    const by = (w.ay + (w.by - w.ay) * grow) * TILE;
+    const width = w.halfWidth * 2 * TILE;
+    g.lineStyle(width + 10, 0x000000, 0.25 * life);
+    g.lineBetween(ax, ay + 6, bx, by + 6);
+    g.lineStyle(width, 0x6b4423, life);
+    g.lineBetween(ax, ay, bx, by);
+    g.fillStyle(0x6b4423, life);
+    g.fillCircle(ax, ay, width / 2);
+    g.fillCircle(bx, by, width / 2);
+    g.lineStyle(width * 0.45, 0x9c6b3c, life);
+    g.lineBetween(ax, ay, bx, by);
+    // Grieta (zig-zag) en el centro.
+    const dx = bx - ax;
+    const dy = by - ay;
+    const len = Math.sqrt(dx * dx + dy * dy) || 1;
+    const px = -dy / len;
+    const py = dx / len;
+    g.lineStyle(3, 0x2b1a0c, life);
+    g.beginPath();
+    g.moveTo(ax, ay);
+    const steps = Math.max(2, Math.round(len / 22));
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      const off = i % 2 === 0 ? -5 : 5;
+      g.lineTo(ax + dx * t + px * off, ay + dy * t + py * off);
+    }
+    g.strokePath();
+  }
+
+  private drawBeam(g: Phaser.GameObjects.Graphics, b: BeamState, simTime: number, now: number): void {
+    if (b.fired) return; // el impacto lo dibuja el efecto 'beam'
+    // Aviso antes de disparar.
+    const total = Math.max(0.01, b.fireAt - b.createdAt);
+    const p = Math.max(0, Math.min(1, (simTime - b.createdAt) / total));
+    const owner = this.world.heroes.find((h) => h.id === b.ownerId);
+    const x1 = (owner && b.targetId >= 0 ? owner.x : b.x1) * TILE;
+    const y1 = (owner && b.targetId >= 0 ? owner.y : b.y1) * TILE;
+    g.lineStyle(Math.max(4, b.width * TILE * (0.3 + p * 0.7)), b.color, 0.25 + 0.35 * p);
+    g.lineBetween(x1, y1, b.x2 * TILE, b.y2 * TILE);
+    g.lineStyle(2, 0xffffff, 0.5 + 0.5 * Math.sin(now * 40));
+    g.lineBetween(x1, y1, b.x2 * TILE, b.y2 * TILE);
+  }
+
+  private drawChannelsAndPulls(g: Phaser.GameObjects.Graphics, alpha: number, now: number): void {
+    for (const h of this.world.heroes) {
+      if (!h.alive) continue;
+      const hp = this.heroPos(h, alpha);
+      // Cadena del gancho mientras arrastra.
+      if (h.forced && h.forced.kind === 'pull') {
+        const src = this.world.heroes.find((x) => x.id === h.forced!.towardId);
+        if (src) {
+          const sp = this.heroPos(src, alpha);
+          g.lineStyle(5, 0x6b7280, 1);
+          g.lineBetween(sp.x * TILE, sp.y * TILE, hp.x * TILE, hp.y * TILE);
+          g.lineStyle(2, 0xe5e7eb, 1);
+          g.lineBetween(sp.x * TILE, sp.y * TILE, hp.x * TILE, hp.y * TILE);
+        }
+      }
+      const c = h.channel;
+      if (!c) continue;
+      if (c.def.lockTarget) {
+        // Línea roja de apuntado (visible para todos) y mira sobre el objetivo.
+        const t = this.world.heroes.find((x) => x.id === c.targetId);
+        if (t && t.alive) {
+          const tp = this.heroPos(t, alpha);
+          const flick = 0.55 + 0.45 * Math.sin(now * 25);
+          g.lineStyle(3, 0xff2020, flick);
+          g.lineBetween(hp.x * TILE, hp.y * TILE, tp.x * TILE, tp.y * TILE);
+          const r = (t.radius + 0.35) * TILE;
+          g.lineStyle(3, 0xff2020, 0.9);
+          g.strokeCircle(tp.x * TILE, tp.y * TILE, r);
+          g.lineBetween(tp.x * TILE - r - 8, tp.y * TILE, tp.x * TILE - r + 10, tp.y * TILE);
+          g.lineBetween(tp.x * TILE + r - 10, tp.y * TILE, tp.x * TILE + r + 8, tp.y * TILE);
+          g.lineBetween(tp.x * TILE, tp.y * TILE - r - 8, tp.x * TILE, tp.y * TILE - r + 10);
+          g.lineBetween(tp.x * TILE, tp.y * TILE + r - 10, tp.x * TILE, tp.y * TILE + r + 8);
+        }
+      } else if (c.def.radius) {
+        // Área de la canalización (Freezing Field).
+        const r = c.def.radius * TILE;
+        g.lineStyle(3, c.def.color, 0.35 + 0.15 * Math.sin(now * 6));
+        g.strokeCircle(hp.x * TILE, hp.y * TILE, r);
+      }
+    }
   }
 
   private drawProjectile(g: Phaser.GameObjects.Graphics, p: ProjectileState, alpha: number, now: number): void {

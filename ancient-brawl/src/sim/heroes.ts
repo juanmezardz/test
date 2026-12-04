@@ -10,6 +10,7 @@ import {
   SPAWN_PROTECTION,
 } from './constants';
 import { tryCast } from './abilities/cast';
+import { onLeapLanded } from './abilities/dash';
 import { healHero, interruptChannel, processDots } from './combat';
 import { findHero, newId } from './entities';
 import { getHeroDef } from './heroDefs';
@@ -137,6 +138,7 @@ export function updateForcedMove(world: World, h: HeroState): void {
 }
 
 function endForced(world: World, h: HeroState): void {
+  const f = h.forced;
   h.forced = null;
   // Si terminó sobre agua (gancho/salto), lo sacamos al lugar libre más cercano.
   if (tileAtPos(world.map, h.x, h.y) === Tile.Water) {
@@ -144,6 +146,7 @@ function endForced(world: World, h: HeroState): void {
     h.x = p.x;
     h.y = p.y;
   }
+  if (f && f.kind === 'leap' && f.leap) onLeapLanded(world, h, f.leap, f.slot);
 }
 
 /** Munición, enfriamientos, regeneración, DoT y reaparición. */

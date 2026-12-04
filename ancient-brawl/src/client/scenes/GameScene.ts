@@ -55,7 +55,11 @@ export class GameScene extends Phaser.Scene {
     this.view = new WorldRenderer(this, this.world, this.localId);
     this.indicatorGfx = this.add.graphics().setDepth(5);
     this.desktop = new DesktopInput(this);
-    this.desktop.abilitiesEnabled = false;
+    this.desktop.canAim = (slot) => {
+      const h = this.localHero;
+      if (!h.alive) return false;
+      return slot === 'super' ? h.superCharge >= 1 : slot === 'gadget' ? h.gadgetCd <= 0 : true;
+    };
 
     this.cameras.main.setBackgroundColor(0x0b1220);
     this.camX = local.x * TILE;
@@ -73,10 +77,16 @@ export class GameScene extends Phaser.Scene {
   }
 
   private onKey(e: KeyboardEvent): void {
+    if (this.settings.mode !== 'training') return;
     const n = Number.parseInt(e.key, 10);
     const heroes = playableHeroes();
     if (n >= 1 && n <= heroes.length) {
       this.scene.restart({ ...this.settings, heroId: heroes[n - 1].id, seed: undefined });
+    } else if (e.key === 'r' || e.key === 'R') {
+      // Práctica: recarga el súper y el gadget al instante.
+      const h = this.localHero;
+      h.superCharge = 1;
+      h.gadgetCd = 0;
     }
   }
 
@@ -137,7 +147,10 @@ export class GameScene extends Phaser.Scene {
     const g = this.indicatorGfx;
     g.clear();
     const h = this.localHero;
-    if (!h.alive) return;
+    if (!h.alive) {
+      this.desktop.cancelAim();
+      return;
+    }
     const pos = this.view.heroPos(h, alpha);
     const def = getHeroDef(h.defId);
     const d = this.desktop;

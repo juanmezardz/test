@@ -154,6 +154,7 @@ export class HeroView {
       this.overlay.lineStyle(3, 0xffffff, 0.5 + 0.3 * Math.sin(now * 12));
       this.overlay.strokeCircle(0, 0, r + 8);
     }
+    this.drawStatuses(h, now, simTime);
 
     // Barra de vida (animada hacia el valor real).
     if (this.lastHp < 0) this.hpShown = h.hp;
@@ -167,6 +168,84 @@ export class HeroView {
     }
 
     this.gemText.setText(h.gems > 0 ? `◆ ${h.gems}` : '');
+  }
+
+  /** Indicadores visuales de estados alterados. */
+  private drawStatuses(h: HeroState, now: number, simTime: number): void {
+    const g = this.overlay;
+    const r = this.r;
+    let slow = false;
+    let stun = false;
+    let root = false;
+    let immune = false;
+    let invuln = h.chain !== null;
+    let dot = false;
+    let haste = 0;
+    for (const st of h.statuses) {
+      if (st.until <= simTime) continue;
+      if (st.type === 'slow') slow = true;
+      else if (st.type === 'stun') stun = true;
+      else if (st.type === 'root') root = true;
+      else if (st.type === 'immune') immune = true;
+      else if (st.type === 'invulnerable') invuln = true;
+      else if (st.type === 'dot') dot = true;
+      else if (st.type === 'haste') haste = Math.max(haste, st.stacks);
+    }
+    if (slow) {
+      g.fillStyle(0x7fd4ff, 0.35);
+      g.fillCircle(0, 0, r);
+    }
+    if (dot) {
+      g.fillStyle(0x9be05a, 0.2 + 0.15 * Math.sin(now * 10));
+      g.fillCircle(0, 0, r);
+    }
+    if (root) {
+      g.lineStyle(5, 0xbff0ff, 0.9);
+      g.strokeEllipse(0, r * 0.55, r * 2.6, r * 1.2);
+      g.fillStyle(0xdff8ff, 0.95);
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2;
+        const bx = Math.cos(a) * r * 1.25;
+        const by = r * 0.55 + Math.sin(a) * r * 0.58;
+        g.fillTriangle(bx - 5, by, bx + 5, by, bx, by - 14);
+      }
+    }
+    if (immune) {
+      g.lineStyle(4, 0xffd166, 0.6 + 0.3 * Math.sin(now * 14));
+      g.strokeCircle(0, 0, r + 6);
+    }
+    if (invuln) {
+      g.lineStyle(4, 0xffffff, 0.5 + 0.4 * Math.sin(now * 30));
+      g.strokeCircle(0, 0, r + 4);
+    }
+    if (haste > 0) {
+      g.fillStyle(0xff8a2a, 0.9);
+      for (let i = 0; i < haste; i++) {
+        const a = Math.PI / 2 + (i - (haste - 1) / 2) * 0.45;
+        g.fillCircle(Math.cos(a) * (r + 7), Math.sin(a) * (r + 7), 4);
+      }
+    }
+    if (stun) {
+      for (let i = 0; i < 3; i++) {
+        const a = now * 5 + (i * Math.PI * 2) / 3;
+        const sx = Math.cos(a) * r * 0.75;
+        const sy = -r * 0.85 + Math.sin(a) * r * 0.25;
+        g.fillStyle(0xffe066, 1);
+        g.fillCircle(sx, sy, 6);
+        g.fillStyle(0xffffff, 1);
+        g.fillCircle(sx, sy, 2.5);
+      }
+    }
+    if (h.channel) {
+      const c = h.channel;
+      const p = Math.max(0, Math.min(1, (simTime - c.startedAt) / Math.max(0.01, c.endsAt - c.startedAt)));
+      g.lineStyle(5, 0x000000, 0.5);
+      g.strokeCircle(0, 0, r + 9);
+      g.lineStyle(5, c.def.color, 1);
+      g.beginPath();
+      g.arc(0, 0, r + 9, -Math.PI / 2, -Math.PI / 2 + p * Math.PI * 2, false);
+      g.strokePath();
+    }
   }
 
   private drawBars(h: HeroState): void {

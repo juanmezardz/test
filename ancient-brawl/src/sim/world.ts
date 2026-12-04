@@ -5,6 +5,10 @@ import { CRYSTAL_MINE } from '../data/maps/crystalMine';
 import type { MapDef } from '../data/maps/types';
 import { updateProjectiles } from './abilities/projectile';
 import { updateZones } from './abilities/area';
+import { updateBeams } from './abilities/beam';
+import { updateChannels } from './abilities/channel';
+import { updateChains } from './abilities/dash';
+import { updateWalls } from './abilities/wall';
 import { SIM_DT } from './constants';
 import { compact } from './entities';
 import { createMapState } from './grid';
@@ -75,9 +79,13 @@ export function stepWorld(world: World, inputs: ReadonlyMap<number, PlayerInput>
     applyInput(world, h, input);
   }
 
-  // 2) Entidades de habilidades.
+  // 2) Canalizaciones, cadenas (Omnislash) y entidades de habilidades.
+  updateChannels(world);
+  updateChains(world);
   updateProjectiles(world);
   updateZones(world);
+  updateBeams(world);
+  updateWalls(world);
 
   // 3) Temporizadores de héroes y reapariciones.
   for (const h of world.heroes) {

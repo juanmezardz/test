@@ -22,8 +22,8 @@ export class DesktopInput {
   aimY = -1;
   /** El mouse está sobre el canvas (para mostrar el indicador del básico). */
   pointerActive = false;
-  /** Habilitar súper y gadget (fase 2+). */
-  abilitiesEnabled = true;
+  /** ¿Se puede empezar a apuntar esta habilidad? (súper cargado, gadget listo). */
+  canAim: (slot: Slot) => boolean = () => true;
 
   constructor(private scene: Phaser.Scene) {
     const kb = scene.input.keyboard!;
@@ -58,8 +58,13 @@ export class DesktopInput {
   }
 
   private beginAim(slot: Slot): void {
-    if (!this.abilitiesEnabled) return;
+    if (this.aiming || !this.canAim(slot)) return;
     this.aiming = slot;
+  }
+
+  /** Cancela el apuntado en curso (ej. si murió). */
+  cancelAim(): void {
+    this.aiming = null;
   }
 
   private releaseAim(slot: Slot): void {

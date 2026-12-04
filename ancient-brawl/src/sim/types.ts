@@ -96,6 +96,8 @@ export interface ChainState {
   hitsLeft: number;
   nextHitAt: number;
   lastTargetId: number;
+  /** Primer objetivo elegido al lanzar (-1 = elegir al azar). */
+  nextTargetId: number;
 }
 
 export interface HeroState {
